@@ -103,7 +103,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: ecmwf/ci-infrastructure/actions/_ensure-python-ci-infrastructure@main
+    - uses: ecmwf/ci-infrastructure/actions/_ensure-python-ci-infrastructure@feature/cd-v3
 
     - name: Configure S3 artifact store
       shell: bash
@@ -128,7 +128,7 @@ runs:
     - name: Set up sccache
       id: sccache
       if: env.SCCACHE_BUCKET != '' && toJSON(fromJSON(inputs.matrix-leg || '{}').sccache) != 'false'
-      uses: ecmwf/ci-infrastructure/actions/setup-sccache@main
+      uses: ecmwf/ci-infrastructure/actions/setup-sccache@feature/cd-v3
       with:
         cache-key-suffix: ${{ fromJSON(inputs.matrix-leg || '{}').platform }}-${{ fromJSON(inputs.matrix-leg || '{}').cxx-compiler }}-${{ fromJSON(inputs.matrix-leg || '{}').build-type }}${{ fromJSON(inputs.matrix-leg || '{}').options && format('-{0}', fromJSON(inputs.matrix-leg || '{}').options) || '' }}
 
@@ -203,7 +203,7 @@ runs:
 
     - name: Publish
       if: ${{ inputs.publish != 'false' && steps.submit.outputs.batch != 'true' }}
-      uses: ecmwf/ci-infrastructure/actions/publish-artifact@main
+      uses: ecmwf/ci-infrastructure/actions/publish-artifact@feature/cd-v3
       with:
         install-path: ${{ steps.submit.outputs.install-path }}
         artifact-name: ${{ inputs.artifact-name }}

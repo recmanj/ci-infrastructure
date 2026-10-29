@@ -27,7 +27,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: ecmwf/ci-infrastructure/actions/_ensure-python-ci-infrastructure@main
+    - uses: ecmwf/ci-infrastructure/actions/_ensure-python-ci-infrastructure@feature/cd-v3
 
     - id: check
       shell: bash
@@ -40,7 +40,7 @@ runs:
 
     - id: token
       if: steps.check.outputs.repositories != ''
-      uses: ecmwf/ci-infrastructure/actions/mint-token@main
+      uses: ecmwf/ci-infrastructure/actions/mint-token@feature/cd-v3
       with:
         client-id: ${{ inputs.client-id }}
         private-key: ${{ inputs.app-private-key }}

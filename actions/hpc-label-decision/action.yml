@@ -54,7 +54,7 @@ runs:
   steps:
     - id: mint
       if: inputs.client-id != ''
-      uses: ecmwf/ci-infrastructure/actions/mint-token@main
+      uses: ecmwf/ci-infrastructure/actions/mint-token@feature/cd-v3
       with:
         client-id: ${{ inputs.client-id }}
         private-key: ${{ inputs.app-private-key }}

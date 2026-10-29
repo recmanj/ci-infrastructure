@@ -22,7 +22,7 @@ runs:
   using: composite
   steps:
     - id: token
-      uses: ecmwf/ci-infrastructure/actions/mint-token@main
+      uses: ecmwf/ci-infrastructure/actions/mint-token@feature/cd-v3
       with:
         client-id: ${{ inputs.client-id }}
         private-key: ${{ inputs.app-private-key }}
