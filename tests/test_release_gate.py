@@ -187,7 +187,7 @@ def test_hpc_legs_install_under_the_hpc_root_and_are_not_probed(tmp_path: Path) 
     prov = json.loads(result.outputs()["provenance"])
     assert prov["hpc_root"] == "$SCRATCH/cd-v3-x"
     assert "None" not in prov["containers"]
-    assert "eccr.ecmwf.int/private-ci-images/ubuntu24.04-internal-tools:latest" in prov["containers"]
+    assert "eccr.ecmwf.int/private-ci-images-atos-citester/ubuntu24.04-hpc-runner:latest" in prov["containers"]
 
 
 def test_an_hpc_root_in_production_is_refused(tmp_path: Path) -> None:

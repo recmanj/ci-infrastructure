@@ -38,6 +38,9 @@ it holds a publish credential. It needs no GitHub environment.
   and release-gate; on an ECMWF runner, in an ECCR container if any; no `env` that changes process
   startup (job, step or `container.env`), no `container.options`, `container.volumes` or `services`.
   Builds and tests stay in other jobs, which never see the credential.
+- I12: the deployer's image (`private-ci-images-atos-deployer/`, which can write the production
+  module tree) is the container of a publish job only; its pull secret is no CI secret, so I5
+  keeps that out of every other job too.
 - Every `actions/upload-artifact` sets `overwrite: true`, so re-running a job can replace its upload.
 
 Imports only click and yaml (and the stdlib-only release.detect), so the pre-commit hook needs nothing else.
@@ -104,6 +107,7 @@ SECRET_ALLOWLIST: Final = (
     re.compile(r"^GITHUB_TOKEN$"),
     re.compile(r"^HPC_CI_SSH_USER$"),
     re.compile(r"^ECCR_PULL_ROBOT_[A-Z0-9_]+$"),
+    re.compile(r"^ECCR_PULL_ATOS_CITESTER_[A-Z0-9_]+$"),
     re.compile(r"^CI_PERMISSIONS_APP_[A-Z0-9_]+$"),
 )
 #: Secrets the release gate's job may name besides: test Nexus repository URLs (as v2 keeps them), not credentials.
@@ -118,8 +122,10 @@ _SECRET_REF: Final = re.compile(r"secrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)|secret
 _SECRETS_TOKEN: Final = re.compile(r"\bsecrets\b")
 _MATRIX_REF: Final = re.compile(r"\$\{\{[^}]*\bmatrix\b")
 _SHA_RE: Final = re.compile(r"^[0-9a-f]{40}$")
-_ECMWF_RUNNER: Final = re.compile(r"^(arc-runner-[a-z0-9-]+|hpc-submit)$")
+_ECMWF_RUNNER: Final = re.compile(r"^(arc-runner-[a-z0-9-]+|hpc-submit|hpc)$")
 _TRUSTED_REGISTRY: Final = "eccr.ecmwf.int/"
+#: Images that log in to the HPC as the deployer, who can write the production module tree.
+DEPLOYER_IMAGES: Final = "eccr.ecmwf.int/private-ci-images-atos-deployer/"
 
 _ALLOWED_TRIGGERS: Final = frozenset({"push", "pull_request", "workflow_dispatch", "schedule"})
 
@@ -325,7 +331,7 @@ def _check_publish_jobs(jobs: dict[str, dict[str, Any]]) -> list[str]:
                     )
         runs_on = job.get("runs-on")
         if not (isinstance(runs_on, str) and _ECMWF_RUNNER.fullmatch(runs_on)):
-            out.append(f"I6: publish job {name!r} runs-on {runs_on!r}; use an arc-runner-* or hpc-submit runner")
+            out.append(f"I6: publish job {name!r} runs-on {runs_on!r}; use an arc-runner-*, hpc or hpc-submit runner")
         container = job.get("container")
         if container is not None:
             image = container.get("image") if isinstance(container, dict) else container
@@ -347,6 +353,16 @@ def _check_publish_jobs(jobs: dict[str, dict[str, Any]]) -> list[str]:
                 f"I7: publish job {name!r}: its `name` uses `matrix`, which a skipped job shows unevaluated; "
                 "use a static name"
             )
+    return out
+
+
+def _check_deployer_image(jobs: dict[str, dict[str, Any]]) -> list[str]:
+    out = []
+    for name, job in jobs.items():
+        container = job.get("container")
+        image = container.get("image") if isinstance(container, dict) else container
+        if isinstance(image, str) and image.startswith(DEPLOYER_IMAGES) and not _is_publish_job(job):
+            out.append(f"I12: job {name!r} runs in the deployer's image {image!r} but is not a publish job")
     return out
 
 
@@ -372,7 +388,7 @@ def _check_release_gate_job(jobs: dict[str, dict[str, Any]]) -> list[str]:
             out += [p.replace("I6:", "I11:", 1) for p in _startup_env(f"{where} step {i + 1}", step.get("env"))]
         runs_on = job.get("runs-on")
         if not (isinstance(runs_on, str) and _ECMWF_RUNNER.fullmatch(runs_on)):
-            out.append(f"I11: {where} runs-on {runs_on!r}; use an arc-runner-* or hpc-submit runner")
+            out.append(f"I11: {where} runs-on {runs_on!r}; use an arc-runner-*, hpc or hpc-submit runner")
         container = job.get("container")
         if container is not None:
             image = container.get("image") if isinstance(container, dict) else container
@@ -492,6 +508,7 @@ def check_text(text: str, *, allow_refs: Sequence[str] = (), name: str = "<workf
         *_check_secrets(jobs),
         *_check_publish_jobs(jobs),
         *_check_release_gate_job(jobs),
+        *_check_deployer_image(jobs),
         *_check_run_expressions(jobs),
         *_check_refs(jobs, allow_refs),
         *_check_needs(jobs),

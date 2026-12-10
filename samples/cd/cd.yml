@@ -19,9 +19,10 @@
 #   anonymous probe) and NEXUS_TEST_REPO_URL_ROCKY_9 (the upload repository URL, also probed);
 # - the HPC module, built and install-tested in one SLURM job (build-hpc), into a dry-run root
 #   ($SCRATCH/cd-v3-dry-run, the gate's hpc-root) from promote-hpc, then sync-tag-hpc prints
-#   the module sync/tag commands it would run. Both run as the CI's HPC user
-#   (secrets.HPC_CI_SSH_USER) with its runner settings (vars.HPC_CI_WORK_DIR,
-#   vars.HPC_CI_REMOTE_WORK_DIR); their locks and kill switch (DISABLED) are under $HOME/.cd-locks
+#   the module sync/tag commands it would run. The build runs as the CI's HPC user, in the
+#   citester image; promote and sync-tag as the deployer, in its image, which only those two
+#   jobs may pull (secrets.ECCR_PULL_ATOS_DEPLOYER_*). Runner settings: vars.HPC_CI_WORK_DIR,
+#   vars.HPC_CI_REMOTE_WORK_DIR; the locks and kill switch (DISABLED) are under $HOME/.cd-locks
 #   there. Optional repo variables tune the locks: CD_V3_LOCK_TIMEOUT (s), CD_V3_LOCK_STALE_MIN,
 #   CD_V3_SYNC_HOLD_SECONDS (contention tests).
 #
@@ -180,8 +181,8 @@ jobs:
     container:
       image: ${{ matrix.container }}
       credentials:
-        username: ${{ secrets.ECCR_PULL_ROBOT_NAME }}
-        password: ${{ secrets.ECCR_PULL_ROBOT_TOKEN }}
+        username: ${{ secrets.ECCR_PULL_ATOS_CITESTER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_CITESTER_TOKEN }}
     permissions:
       contents: read
     strategy:
@@ -208,7 +209,6 @@ jobs:
           cmake-prefix-path: ${{ steps.deps.outputs.cmake-prefix-path }}
           work-dir: ${{ vars.HPC_CI_WORK_DIR }}
           remote-work-dir: ${{ vars.HPC_CI_REMOTE_WORK_DIR }}
-          troika-user: ${{ secrets.HPC_CI_SSH_USER }}
           publish: archive
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
@@ -275,12 +275,12 @@ jobs:
     needs: [ci-approval, gate, build-rpm, itest-rpm, build-hpc]
     if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
     name: promote-hpc
-    runs-on: hpc-submit
+    runs-on: hpc
     container:
-      image: eccr.ecmwf.int/private-ci-images/ubuntu24.04-internal-tools:latest
+      image: eccr.ecmwf.int/private-ci-images-atos-deployer/ubuntu24.04-hpc-runner:latest
       credentials:
-        username: ${{ secrets.ECCR_PULL_ROBOT_NAME }}
-        password: ${{ secrets.ECCR_PULL_ROBOT_TOKEN }}
+        username: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_TOKEN }}
     permissions: {}
     strategy:
       fail-fast: false
@@ -296,7 +296,6 @@ jobs:
           matrix-leg: ${{ toJSON(matrix) }}
           archive-dir: release
           receipt-dir: receipt
-          troika-user: ${{ secrets.HPC_CI_SSH_USER }}
           lock-timeout: ${{ vars.CD_V3_LOCK_TIMEOUT || '1800' }}
           lock-stale-minutes: ${{ vars.CD_V3_LOCK_STALE_MIN || '120' }}
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
@@ -313,18 +312,17 @@ jobs:
     needs: [ci-approval, gate, build-rpm, itest-rpm, build-hpc, promote-hpc]
     if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
     name: sync-tag-hpc
-    runs-on: hpc-submit
+    runs-on: hpc
     container:
-      image: eccr.ecmwf.int/private-ci-images/ubuntu24.04-internal-tools:latest
+      image: eccr.ecmwf.int/private-ci-images-atos-deployer/ubuntu24.04-hpc-runner:latest
       credentials:
-        username: ${{ secrets.ECCR_PULL_ROBOT_NAME }}
-        password: ${{ secrets.ECCR_PULL_ROBOT_TOKEN }}
+        username: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_TOKEN }}
     permissions: {}
     steps:
       - uses: ecmwf/ci-infrastructure/actions/hpc-sync-tag@feature/cd-v3
         with:
           legs: ${{ needs.gate.outputs.json }}
-          troika-user: ${{ secrets.HPC_CI_SSH_USER }}
           lock-timeout: ${{ vars.CD_V3_LOCK_TIMEOUT || '1800' }}
           lock-stale-minutes: ${{ vars.CD_V3_LOCK_STALE_MIN || '120' }}
           hold-seconds: ${{ vars.CD_V3_SYNC_HOLD_SECONDS || '0' }}

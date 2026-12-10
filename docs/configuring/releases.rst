@@ -111,7 +111,7 @@ The manifest
    packages = ["eckit-cd-test-release"]
    publishes = false
    execution = "hpc-atos"
-   container-credentials = true
+   container-credentials = "ECCR_PULL_ATOS_CITESTER"
 
    [[matrix.release-hpc.include]]
    job-script = "./.ci/build.sh.j2"
@@ -120,8 +120,8 @@ The manifest
    cxx-compiler = "g++-8"
    c-compiler-binary = "gcc"
    cxx-compiler-binary = "g++"
-   runs-on = "hpc-submit"
-   container = "eccr.ecmwf.int/private-ci-images/ubuntu24.04-internal-tools:latest"
+   runs-on = "hpc"
+   container = "eccr.ecmwf.int/private-ci-images-atos-citester/ubuntu24.04-hpc-runner:latest"
    site = "hpc-batch"
    modules = ["load prgenv/gnu", "unload gcc", "load gcc/old", "load cmake", "load ninja"]
    time = "01:00:00"
@@ -426,14 +426,14 @@ Credentials and the threat model
   A fix is for the bootstrap to install from the outer action's checkout (a ``source-path``
   input); until then ``check-cd-workflow`` accepts ``--allow-ref feature/cd-v3``.
 - **Known gap: images are** ``:latest`` (see above).
-- **HPC identity.** Building, promoting and syncing all run as the CI's HPC user
-  (``secrets.HPC_CI_SSH_USER``, allowed in any job), which also runs PR CI: it is not a publish
-  credential, which is why milestone 1 only installs into a dry-run root of that user's scratch
-  and runs no ``modulemgr``. A production module needs a separate deploy identity (its own ssh
-  key on the ``hpc-submit`` runners) that alone can write ``/usr/local/apps``; ``promote-hpc``
-  and ``sync-tag-hpc`` are already the only jobs that would hold it.
-- Until then, a supervised test may install a prerelease under ``/usr/local/apps`` with the CI
-  user: ``hpc-root: /usr/local/apps`` and ``allow-production: 'true'`` on the gate, and
+- **HPC identity.** The identity is the job's container image: each ``ubuntu24.04-hpc-runner``
+  image logs in to the HPC as one user. ``build-hpc`` builds and tests in the citester's image
+  (``private-ci-images-atos-citester/``), as PR CI does. ``promote-hpc`` and ``sync-tag-hpc`` run
+  in the deployer's (``private-ci-images-atos-deployer/``), the user that can write
+  ``/usr/local/apps``; its pull secret ``ECCR_PULL_ATOS_DEPLOYER_*`` is a publish credential, so
+  ``check-cd-workflow`` keeps the secret and the image out of every other job, and the gate
+  refuses a leg whose ``container`` is that image.
+- A supervised test may install a prerelease under ``/usr/local/apps``: ``hpc-root: /usr/local/apps`` and ``allow-production: 'true'`` on the gate, and
   ``allow-production: 'true'`` on ``build-on-hpc`` and ``hpc-promote``. Each step refuses that
   prefix without its own flag. Sync and tag are still only printed.
 

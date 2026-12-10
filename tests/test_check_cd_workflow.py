@@ -430,17 +430,26 @@ def test_a_push_of_rehearsal_branches_only_passes() -> None:
     assert _problems(doc) == []
 
 
-def test_the_hpc_publish_jobs_hold_only_the_ci_hpc_user() -> None:
+def test_only_the_hpc_publish_jobs_are_the_deployer() -> None:
     """promote-hpc and sync-tag-hpc are publish jobs by the actions they run, with no environment."""
     doc = _sample()
+    deployer = {"ECCR_PULL_ATOS_DEPLOYER_NAME", "ECCR_PULL_ATOS_DEPLOYER_TOKEN"}
     for name in ("promote-hpc", "sync-tag-hpc"):
-        assert check_cd_workflow._is_publish_job(doc["jobs"][name]) and "environment" not in doc["jobs"][name]
-        assert check_cd_workflow._secrets_of(doc["jobs"][name]) <= {
-            "HPC_CI_SSH_USER",
-            "ECCR_PULL_ROBOT_NAME",
-            "ECCR_PULL_ROBOT_TOKEN",
-        }
-    assert not check_cd_workflow._is_publish_job(doc["jobs"]["build-hpc"])
+        job = doc["jobs"][name]
+        assert check_cd_workflow._is_publish_job(job) and "environment" not in job
+        assert check_cd_workflow._secrets_of(job) == deployer
+        assert job["container"]["image"].startswith(check_cd_workflow.DEPLOYER_IMAGES)
+    build = doc["jobs"]["build-hpc"]
+    assert not check_cd_workflow._is_publish_job(build)
+    assert check_cd_workflow._secrets_of(build) == {"ECCR_PULL_ATOS_CITESTER_NAME", "ECCR_PULL_ATOS_CITESTER_TOKEN"}
+
+
+def test_a_build_job_in_the_deployers_image_is_refused() -> None:
+    doc = _sample()
+    doc["jobs"]["build-hpc"]["container"] = dict(doc["jobs"]["promote-hpc"]["container"])
+    problems = _problems(doc)
+    assert any("I12: job 'build-hpc' runs in the deployer's image" in p for p in problems)
+    assert any("I5: job 'build-hpc' names secrets" in p for p in problems)
 
 
 def test_a_branch_ref_needs_allow_ref() -> None:

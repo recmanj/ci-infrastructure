@@ -149,6 +149,13 @@ def test_a_release_is_tagged_new_and_a_rehearsal_has_the_project_version(tmp_pat
     assert ctx["job_key"] == "pkg-rehearsal-hpc-hpc-atos-gnu-gxx-8-01234567"
 
 
+def test_a_leg_in_the_deployers_image_is_refused(tmp_path: Path) -> None:
+    leg = HPC_LEG.replace("private-ci-images-atos-citester/", "private-ci-images-atos-deployer/")
+    assert leg != HPC_LEG
+    with pytest.raises(ReleaseError, match="a build never runs as the deployer"):
+        _hpc(tmp_path, leg=leg)
+
+
 _LUMI_LEG = HPC_LEG.replace('site = "hpc-batch"', 'site = "lumi"')
 
 

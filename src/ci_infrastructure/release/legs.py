@@ -25,6 +25,7 @@ from typing import Any, Final, Literal
 
 from .._errors import CIError
 from .._github_api import EXECUTION_HPC_ATOS, EXECUTION_RUNNER, Execution, ManifestSchemaError
+from ..check_cd_workflow import DEPLOYER_IMAGES
 from ..generate_downstream_ci import Manifest, SchemaError, parse_manifest
 from ..hpc.sites import Site, production_roots, site_named
 from ..manifest import ManifestFile, is_release_kind
@@ -179,6 +180,8 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
         raise ReleaseError(f"[matrix.{kind}] a release leg runs its tests: drop tests = false")
     if not _require_str(kind, leg, "container").startswith(TRUSTED_REGISTRY):
         raise ReleaseError(f"[matrix.{kind}] container {leg['container']!r} is not from {TRUSTED_REGISTRY}")
+    if leg["container"].startswith(DEPLOYER_IMAGES):
+        raise ReleaseError(f"[matrix.{kind}] container {leg['container']!r}: a build never runs as the deployer")
     command = _require_str(kind, leg, "install-test-command")
     _require_str(kind, leg, "build-type")
     _require_token(kind, leg, "platform")
