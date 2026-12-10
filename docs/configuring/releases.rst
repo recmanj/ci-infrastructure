@@ -335,16 +335,20 @@ checks each promoted prefix, and prints the ``modulemgr`` / ``software-sync`` co
 run (sync to the other clusters; a release, never a prerelease, tagged ``new``). In milestone 1 it
 runs none of them: it never calls ``software-sync`` or ``modulemgr``.
 
-Where a module is synced to and tagged on comes from ``module-clusters.yml``, keyed by the
-*cluster site*: the leg's troika ``site``, or the ``cluster-site`` input of ``hpc-sync-tag`` (for a
-module built through another site name). Unlike v2, nothing is guessed, and nothing is ever
-synced from or to, or tagged on, ``ag``:
+What a release knows about a site is one entry of ``hpc/sites.yml``: its ``production-root``, and
+whether a promoted module is then synced and tagged (``sync-tag``), from which ``cluster``, to
+which. A site without ``sync-tag`` (``lumi``) is done after promote.
 
-- A cluster site the map does not list is refused, before the cluster is touched. ``hpc-batch`` is
-  not listed: it lands on any cluster, so v2's fallback to ``aa-batch`` would sync the wrong
-  cluster's tree (``2.5.0-rc5`` was built on ``ac`` and planned ``-m ab,ac,ad``). Build and promote
+Where a module is synced to and tagged on is keyed by the *cluster site*: the leg's troika
+``site``, or the ``cluster-site`` input of ``hpc-sync-tag`` (for a module built through another
+site name). Unlike v2, nothing is guessed, and nothing is ever synced from or to, or tagged on,
+``ag``:
+
+- A cluster site ``sites.yml`` does not list, or lists without a cluster, is refused, before the
+  cluster is touched. ``hpc-batch`` has none: it lands on any cluster, so v2's fallback to
+  ``aa-batch`` would sync the wrong cluster's tree (``2.5.0-rc5`` was built on ``ac`` and planned ``-m ab,ac,ad``). Build and promote
   on ``aa-batch`` … ``ad-batch``, or name the one with ``cluster-site``.
-- A cluster site on ``ag``, or one whose sync or tag targets name ``ag``, is refused. The map keeps
+- A cluster site on ``ag``, or one whose sync or tag targets name ``ag``, is refused. ``sites.yml`` keeps
   v2's ``ag-batch`` entries (no sync, tag on ``ag``) for parity, but ``ag-batch`` is always refused,
   so ``ag`` is never tagged either.
 - Under the lock it reads the cluster the connection runs on from its ``hostname`` (an Atos node
@@ -353,8 +357,8 @@ synced from or to, or tagged on, ``ag``:
 
 .. note::
 
-   Open item: the cluster map (which sites there are, the cluster each is on, and the hostname
-   rule) is ported from v2 and must be confirmed with the HPC admins before a real sync is
+   Open item: the Atos entries of ``sites.yml`` (the cluster each site is on, its targets) and
+   the hostname rule are ported from v2 and must be confirmed with the HPC admins before a real sync is
    enabled.
 
 Locks and the kill switch

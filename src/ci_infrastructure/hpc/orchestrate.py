@@ -1144,8 +1144,8 @@ def promote_cmd(
     "--cluster-site",
     "cluster_site",
     default="",
-    help="The module-clusters.yml site the module is on (e.g. ac-batch); default: --site. "
-    "A site the map does not list is refused.",
+    help="The sites.yml site the module is on (e.g. ac-batch); default: --site. "
+    "A site it does not list, or lists without a cluster, is refused.",
 )
 @click.option("--troika-config", "troika_config", default=None, help="Path to troika config (default: packaged)")
 @click.option("--troika-user", "troika_user", default=None, help="Remote/scheduler user for troika")
@@ -1177,8 +1177,10 @@ def sync_tag_cmd(
         return
     site_name = site_name or sync_tag.site_of(legs_json, kind)
     cluster_site = cluster_site or site_name
-    # Refused before connecting: a site the cluster map does not list, or one on ag.
-    sync_tag.plan_for(cluster_site, sync_tag.load_clusters())
+    # Before connecting: refused for a site sites.yml does not place on a cluster, or one on ag.
+    if sync_tag.plan_for(cluster_site) is None:
+        print(f"sync-tag: site {cluster_site!r} has no sync or tag step; nothing to do")
+        return
     site = load_site(site_name, config_path=troika_config, user=troika_user)
     sync_tag.run_sync_tag(
         site._connection,

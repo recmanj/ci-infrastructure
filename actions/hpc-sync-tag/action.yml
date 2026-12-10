@@ -9,8 +9,9 @@ description: >
   software-sync are not safe to run concurrently): check that promote installed it, and print
   the modulemgr / software-sync commands v2 would run (sync to the other clusters; tag a
   release, never a prerelease). Milestone 1 runs none of them. <lock-root>/DISABLED stops it.
-  The cluster site must be listed in module-clusters.yml (hpc-batch is not: nothing is guessed),
-  must not be on ag, and the connection must land on its cluster; nothing touches ag.
+  sites.yml must place the cluster site on a cluster (hpc-batch has none: nothing is guessed),
+  not ag, and the connection must land on it; nothing touches ag. A site without sync-tag
+  there (lumi) has no such step.
   hold-seconds keeps the lock longer, for contention tests. See docs/configuring/releases.rst.
 
 inputs:
@@ -27,8 +28,8 @@ inputs:
     default: ''
   cluster-site:
     description: >-
-      The module-clusters.yml site the module was built and promoted on (e.g. ac-batch). Empty
-      uses site. A site the map does not list is refused.
+      The sites.yml site the module was built and promoted on (e.g. ac-batch). Empty
+      uses site. A site it does not list, or lists without a cluster, is refused.
     required: false
     default: ''
   troika-user:

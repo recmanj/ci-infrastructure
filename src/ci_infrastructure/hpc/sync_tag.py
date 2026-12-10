@@ -9,12 +9,12 @@ are not safe to run concurrently, so every run, of any repo, takes the one lock
 ``<lock-root>/modulemgr`` (owner, heartbeat, stale recovery: ``transfer.remote_lock``), and
 ``<lock-root>/DISABLED`` stops them all.
 
-Which clusters a module is synced to and tagged on comes from ``module-clusters.yml``, keyed by the
+Which clusters a module is synced to and tagged on comes from ``sites.yml``, keyed by the
 *cluster site*: the troika site the module was built and promoted on, or the one ``--cluster-site``
-names. Unlike v2 nothing is guessed:
+names. A site without ``sync-tag`` there (``lumi``) has no such step. Unlike v2 nothing is guessed:
 
-- a cluster site the map does not list (e.g. ``hpc-batch``, which lands on any cluster) is refused,
-  never treated as ``aa-batch``;
+- a cluster site it does not list, or lists without a cluster (``hpc-batch``, which lands on any),
+  is refused, never treated as ``aa-batch``;
 - nothing is synced from or to, or tagged on, ``ag`` (:data:`FORBIDDEN_CLUSTERS`): a cluster site
   on it, or a plan naming it, is refused;
 - under the lock the cluster the connection runs on is read from its ``hostname`` (``ac6-115.bullx``
@@ -25,7 +25,7 @@ the commands it would run: sync each module (name, version) to the other cluster
 (never a prerelease) ``new``. It holds the lock ``hold-seconds`` more (contention tests). Running the
 commands is not part of milestone 1: nothing runs ``software-sync`` or ``modulemgr``.
 
-Open item: the cluster map (sites, their clusters, the hostname rule) is ported from v2 and must be
+Open item: the Atos entries of ``sites.yml`` and the hostname rule are ported from v2 and must be
 confirmed with the HPC admins before a real sync is enabled.
 """
 
@@ -37,14 +37,12 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib import resources
 from typing import Any, Final
-
-import yaml
 
 from .._errors import CIError
 from . import promote, release_tree, transfer
 from .site import resolve_remote_path
+from .sites import Site, site_named
 
 #: Rendered into the commands: never anything a shell reads specially.
 NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+/-]+$")
@@ -100,28 +98,21 @@ def modules_of(legs_json: str | Mapping[str, Any], kind: str) -> list[Module]:
     return list(out.values())
 
 
-def load_clusters() -> dict[str, Any]:
-    text = (resources.files("ci_infrastructure.hpc") / "module-clusters.yml").read_text()
-    data = yaml.safe_load(text)
-    assert isinstance(data, dict)
-    return data
+def plan_for(cluster_site: str, sites: Mapping[str, Site] | None = None) -> Plan | None:
+    """The cluster site's plan, or None for a site with no sync-tag step.
 
-
-def plan_for(cluster_site: str, clusters: Mapping[str, Any]) -> Plan:
-    """The cluster site's plan; refused for a site the map does not list, or one touching ``ag``."""
-    site_cluster = clusters.get("site_cluster") or {}
-    listed = sorted(
-        set(site_cluster) & set(clusters.get("sync_clusters") or {}) & set(clusters.get("tag_clusters") or {})
-    )
-    if cluster_site not in listed:
+    Refused for a site sites.yml does not list, one without a cluster, or one touching ``ag``.
+    """
+    site = site_named(cluster_site, sites)
+    if site.sync_tag is None:
+        return None
+    if site.cluster is None:
         raise CIError(
-            f"sync-tag: cluster site {cluster_site!r} is not in module-clusters.yml (listed: {listed}), so which "
-            "cluster the module is on, and where it would be synced, is unknown; nothing is guessed. Build and "
-            "promote on a listed site, or name it with cluster-site"
+            f"sync-tag: cluster site {cluster_site!r} has no cluster in sites.yml, so which cluster the module "
+            "is on, and where it would be synced, is unknown; nothing is guessed. Build and promote on a site "
+            "with one, or name it with cluster-site"
         )
-    source = str(site_cluster[cluster_site])
-    sync = [str(c) for c in clusters["sync_clusters"].get(cluster_site) or []]
-    tag_on = [str(c) for c in clusters["tag_clusters"].get(cluster_site) or []]
+    source, sync, tag_on = site.cluster, list(site.sync), list(site.tag)
     if source in FORBIDDEN_CLUSTERS:
         raise CIError(f"sync-tag: cluster site {cluster_site!r} is on {source}: nothing is synced or tagged from it")
     for what, targets in (("sync", sync), ("tag", tag_on)):
@@ -193,16 +184,18 @@ def sync_tag(
     stale_minutes: int = promote.DEFAULT_LOCK_STALE_MINUTES,
     poll: int = transfer.SHIP_LOCK_POLL_SECONDS,
     hold_seconds: int = 0,
-    clusters: Mapping[str, Any] | None = None,
+    sites: Mapping[str, Site] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     detect: Callable[[Any], str] = detect_cluster,
 ) -> list[str]:
     """Dry run: under the global lock, check the cluster and each promoted prefix, print the commands."""
-    clusters = clusters or load_clusters()
     if not modules:
         print("sync-tag: no HPC module in this release; nothing to do")
         return []
-    plan = plan_for(cluster_site, clusters)
+    plan = plan_for(cluster_site, sites)
+    if plan is None:
+        print(f"sync-tag: site {cluster_site!r} has no sync or tag step; nothing to do")
+        return []
     promote.check_kill_switch(conn, lock_root)
     planned: list[str] = []
     with transfer.remote_lock(
@@ -258,8 +251,9 @@ def run_sync_tag(
     modules = modules_of(legs_json, kind)
     if any(ctx.get("mode") == "rehearsal" for m in modules for ctx in m.legs):
         raise CIError("a rehearsal is never synced or tagged")
-    if modules:
-        plan_for(cluster_site, load_clusters())  # refuse before touching the cluster
+    if modules and plan_for(cluster_site) is None:  # refuses before touching the cluster
+        print(f"sync-tag: site {cluster_site!r} has no sync or tag step; nothing to do")
+        return []
     root = resolve_remote_path(conn, promote.check_lock_root(lock_root)) if modules else ""
     return sync_tag(
         conn,
