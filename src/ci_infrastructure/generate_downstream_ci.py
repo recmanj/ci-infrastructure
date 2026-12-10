@@ -57,6 +57,7 @@ from .manifest import (
     DepTable,
     ManifestFile,
     Visibility,
+    is_release_kind,
 )
 from .manifest import validate as validate_manifest
 from .sync_branch import SYNC_BRANCH_PREFIXES
@@ -398,7 +399,8 @@ def _resolve_matrices(path: Path, raw: ManifestFile) -> dict[str, MatrixKind]:
             artifact_prefix=body.artifact_prefix,
             packages=published,
             builds=raw.built_by(kind),
-            in_ci=body.ci,
+            # A release kind is the release workflow's, whatever `ci` says.
+            in_ci=body.ci and not is_release_kind(kind),
         )
     return resolved
 

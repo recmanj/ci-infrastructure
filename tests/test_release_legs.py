@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from release_fixtures import HPC_LEG, RPM_LEG, write_release_repo
 
+from ci_infrastructure import ci_yml
 from ci_infrastructure.hpc.sites import production_roots
 from ci_infrastructure.release import ReleaseError, legs
 from ci_infrastructure.release.detect import ReleaseEvent
@@ -147,6 +148,12 @@ def test_a_release_is_tagged_new_and_a_rehearsal_has_the_project_version(tmp_pat
     ctx = _hpc(tmp_path, None)["_release"]
     assert ctx["prefix"] == "$SCRATCH/cd-v3-dry-run/pkg/2.5.0/GNU/8.5"
     assert ctx["job_key"] == "pkg-rehearsal-hpc-hpc-atos-gnu-gxx-8-01234567"
+
+
+def test_release_kinds_are_no_jobs_of_the_generated_ci_yml(tmp_path: Path) -> None:
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG))
+    assert {"release-rpm", "release-hpc"} <= set(rm.m.matrices)
+    assert not [k for k in ci_yml.ci_kinds(rm.m) if k.startswith("release-")]
 
 
 def test_a_leg_in_the_deployers_image_is_refused(tmp_path: Path) -> None:
