@@ -61,6 +61,7 @@ _FOREIGN_ARCH: Final[Mapping[str, Mapping[str, str]]] = {
 #: ``name+`` / ``name-``.
 _DISTRO_PACKAGE_RE: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.+_-]*[A-Za-z0-9])?$")
 #: Debian policy's package name; CPack would lower-case anything else, so the file would not match.
+_PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+-]+$")
 _DEB_PACKAGE_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
 
 #: Release builds and their install-test images come from our registry only.
@@ -206,6 +207,13 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
     command = _require_str(kind, leg, "install-test-command")
     _require_str(kind, leg, "build-type")
     _require_token(kind, leg, "platform")
+    if "package-name" in leg and (
+        channel == CHANNEL_HPC_MODULE or not _PACKAGE_NAME_RE.fullmatch(str(leg["package-name"]))
+    ):
+        raise ReleaseError(
+            f"[matrix.{kind}] package-name {leg['package-name']!r}: an rpm or deb leg may name its package "
+            f"({_PACKAGE_NAME_RE.pattern}); an HPC module is named by [release] package-name"
+        )
     if channel == CHANNEL_HPC_MODULE:
         if "install-test-packages" in leg:
             raise ReleaseError(
@@ -325,16 +333,18 @@ def release_context(
     generator = CHANNELS[channel]
     compiler_inputs = rm.m.packages[mk.packages[0]].compiler_inputs if mk.packages else rm.m.compiler_inputs
     lid = leg_id(kind, leg, compiler_inputs)
+    # One repo may ship several packages (a server and a UI): a package leg may name its own.
+    name = str(leg.get("package-name", rm.package_name))
     ctx: dict[str, Any] = {
         "mode": version.mode,
         "tag": version.tag or "",
         "version": version.base,
-        "package_name": rm.package_name,
+        "package_name": name,
         "channel": channel,
         "cpack_generator": generator,
         "kind": kind,
         "leg_id": lid,
-        "job_key": job_key(rm.package_name, version.tag_suffix if version.tag else "rehearsal", lid, event.sha),
+        "job_key": job_key(name, version.tag_suffix if version.tag else "rehearsal", lid, event.sha),
         "sha": event.sha,
         "head_sha": event.head_sha,
         "state": state,
@@ -378,18 +388,18 @@ def release_context(
     else:
         prefix = str(leg["install-prefix"])
         if channel == CHANNEL_DEB:
-            if not _DEB_PACKAGE_NAME_RE.fullmatch(rm.package_name):
+            if not _DEB_PACKAGE_NAME_RE.fullmatch(name):
                 raise ReleaseError(
                     f"[matrix.{kind}] a deb's package name must match {_DEB_PACKAGE_NAME_RE.pattern}, got "
-                    f"{rm.package_name!r}: set [release] package-name"
+                    f"{name!r}: set the leg's package-name"
                 )
             if not meta.maintainer:
                 raise ReleaseError(f"[matrix.{kind}] a deb needs [release] maintainer (its Maintainer field)")
             pkg_version = version.deb_version
-            filename = deb_filename(rm.package_name, pkg_version, PACKAGE_RELEASE, str(leg["arch"]))
+            filename = deb_filename(name, pkg_version, PACKAGE_RELEASE, str(leg["arch"]))
         else:
             pkg_version = version.rpm_version
-            filename = rpm_filename(rm.package_name, pkg_version, PACKAGE_RELEASE, str(leg["arch"]))
+            filename = rpm_filename(name, pkg_version, PACKAGE_RELEASE, str(leg["arch"]))
         ctx |= {
             "pkg_version": pkg_version,
             "pkg_release": PACKAGE_RELEASE,
@@ -399,7 +409,7 @@ def release_context(
             "cpack_overrides": cpack_overrides(
                 meta,
                 generator=PACKAGE_GENERATORS[channel],
-                package_name=rm.package_name,
+                package_name=name,
                 version=pkg_version,
                 install_prefix=prefix,
                 package_release=PACKAGE_RELEASE,

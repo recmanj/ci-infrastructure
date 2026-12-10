@@ -100,6 +100,34 @@ def test_an_rpm_leg_builds_on_a_runner(tmp_path: Path) -> None:
         legs.expand(legs.load(manifest), ["release-rpm"], _event())
 
 
+def test_a_package_leg_may_name_its_own_package(tmp_path: Path) -> None:
+    named = RPM_LEG.replace('channel = "rpm"\n', 'channel = "rpm"\npackage-name = "pkg-ui"\n')
+    assert named != RPM_LEG
+    rm = legs.load(write_release_repo(tmp_path, leg=named))
+    [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
+    ctx = leg["_release"]
+    assert ctx["package_name"] == "pkg-ui"
+    assert ctx["filename"] == "pkg-ui-2.5.0~rc1-1.x86_64.rpm"
+    assert ctx["job_key"].startswith("pkg-ui-2.5.0-rc1-")
+    assert 'set(CPACK_PACKAGE_NAME "pkg-ui"' in ctx["cpack_overrides"]
+
+
+@pytest.mark.parametrize("name", ["pkg ui", "pkg/ui", ""])
+def test_a_malformed_leg_package_name_is_refused(tmp_path: Path, name: str) -> None:
+    named = RPM_LEG.replace('channel = "rpm"\n', f'channel = "rpm"\npackage-name = "{name}"\n')
+    with pytest.raises(ReleaseError, match="package-name"):
+        legs.expand(legs.load(write_release_repo(tmp_path, leg=named)), ["release-rpm"], _event())
+
+
+def test_an_hpc_leg_may_not_name_its_package(tmp_path: Path) -> None:
+    named = HPC_LEG.replace('channel = "hpc-module"\n', 'channel = "hpc-module"\npackage-name = "other"\n')
+    assert named != HPC_LEG
+    with pytest.raises(ReleaseError, match="an HPC module is named by"):
+        legs.expand(
+            legs.load(write_release_repo(tmp_path, leg=RPM_LEG + named)), ["release-rpm", "release-hpc"], _event()
+        )
+
+
 def test_install_test_packages_reach_the_release_context(tmp_path: Path) -> None:
     rm = legs.load(write_release_repo(tmp_path))
     [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
