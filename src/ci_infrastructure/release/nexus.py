@@ -2,11 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Publish one package file to a Nexus raw/yum repository, at most once.
+"""Publish one package file to a Nexus yum (or raw) or apt repository, at most once.
 
-A version is immutable: the same bytes already there is a no-op (a re-run), different bytes
-fail. Only the bytes the install test passed are uploaded (their digest is in its receipt).
-Test Nexus only, unless allow-production. The credential comes from the environment only.
+An rpm is PUT to ``<url>/<file>`` and served there. A deb is POSTed to ``<url>``, as v2 does, and
+Nexus serves it at ``<url>/pool/<initial>/<package>/<file>``. A version is immutable: the same
+bytes already there is a no-op (a re-run), different bytes fail. Only the bytes the install test
+passed are uploaded (their digest is in its receipt). Test Nexus only, unless allow-production.
+The credential comes from the environment only.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -37,6 +40,10 @@ AUTH_ENV: Final = "NEXUS_AUTH"
 
 _RETRIES: Final = 3
 _FILENAME_SAFE: Final = "~._+-"
+#: The Debian package name a deb's file name starts with (``<name>_<version>_<arch>.deb``).
+_DEB_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
+#: What v2 sends a deb with (curl --data-binary: the bytes as the body); Nexus's apt upload takes it.
+DEB_UPLOAD_CONTENT_TYPE: Final = "multipart/form-data"
 
 
 @dataclass(frozen=True)
@@ -46,15 +53,30 @@ class Response:
 
 
 class Http(Protocol):
-    def __call__(self, method: str, url: str, *, data: bytes | None = None, auth: str | None = None) -> Response: ...
+    def __call__(
+        self,
+        method: str,
+        url: str,
+        *,
+        data: bytes | None = None,
+        auth: str | None = None,
+        content_type: str = "application/octet-stream",
+    ) -> Response: ...
 
 
-def urllib_http(method: str, url: str, *, data: bytes | None = None, auth: str | None = None) -> Response:
+def urllib_http(
+    method: str,
+    url: str,
+    *,
+    data: bytes | None = None,
+    auth: str | None = None,
+    content_type: str = "application/octet-stream",
+) -> Response:
     request = urllib.request.Request(url, data=data, method=method)
     if auth:
         request.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
     if data is not None:
-        request.add_header("Content-Type", "application/octet-stream")
+        request.add_header("Content-Type", content_type)
     try:
         with urllib.request.urlopen(request, timeout=300) as resp:  # noqa: S310 - https only, see check_url
             return Response(resp.status, resp.read())
@@ -68,7 +90,7 @@ def urllib_http(method: str, url: str, *, data: bytes | None = None, auth: str |
 def check_url(url: str, *, allow_production: bool = False, allowed_hosts: frozenset[str] | None = None) -> str:
     """An https URL on a test Nexus host (or a production one with allow-production); no credentials in it.
 
-    The URL is the repository v2 PUTs ``<url>/<file>`` to, kept in an org secret
+    The URL is the repository v2 PUTs ``<url>/<file>`` (an rpm) or POSTs a deb to, kept in an org secret
     (NEXUS_TEST_REPO_URL_*): GitHub masks it in logs, so errors name its parts, not the URL.
     """
     parsed = urllib.parse.urlsplit(url.strip())
@@ -95,6 +117,21 @@ def file_url(base_url: str, filename: str) -> str:
     if not filename or "/" in filename or filename in (".", ".."):
         raise ReleaseError(f"not a plain file name: {filename!r}")
     return f"{base_url}/{urllib.parse.quote(filename, safe=_FILENAME_SAFE)}"
+
+
+def is_deb(filename: str) -> bool:
+    return filename.endswith(".deb")
+
+
+def published_url(base_url: str, filename: str) -> str:
+    """Where Nexus serves the file: ``<url>/<file>``; a deb in the apt repository's pool."""
+    url = file_url(base_url, filename)
+    if not is_deb(filename):
+        return url
+    name = filename.split("_", 1)[0]
+    if "_" not in filename or not _DEB_NAME_RE.fullmatch(name):
+        raise ReleaseError(f"{filename!r} is not <package>_<version>_<arch>.deb with a Debian package name")
+    return f"{base_url}/pool/{name[0]}/{name}/{url.rsplit('/', 1)[1]}"
 
 
 def sha256_file(path: Path) -> str:
@@ -133,7 +170,7 @@ def probe(
     http: Http = urllib_http,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Literal["present", "absent", "unknown"]:
-    """Is the file there? 200 ``present``, 404 ``absent``.
+    """Is the file there (where Nexus serves it, see published_url)? 200 ``present``, 404 ``absent``.
 
     With a credential, a refusal (401/403) cannot tell, and fails: building again would make
     upload-nexus refuse the rebuilt bytes. Anonymously, a private repository always refuses
@@ -141,7 +178,7 @@ def probe(
     ``unknown`` too when Nexus does not answer (unreachable, 5xx after retries).
     """
     resp = _with_retries(
-        lambda: http("HEAD", file_url(base_url, filename), auth=auth or None), f"probe of {filename}", sleep
+        lambda: http("HEAD", published_url(base_url, filename), auth=auth or None), f"probe of {filename}", sleep
     )
     if resp.status == 200:
         return "present"
@@ -190,7 +227,7 @@ def upload(
     digest = sha256_file(path)
     if digest != tested_sha256:
         raise ReleaseError(f"{path.name}: sha256 {digest} is not what the install test passed ({tested_sha256})")
-    url = file_url(base_url, expected_filename)
+    url = published_url(base_url, expected_filename)
     existing = _with_retries(lambda: http("GET", url, auth=auth), f"GET {url}", sleep)
     if existing.status == 200:
         there = hashlib.sha256(existing.body).hexdigest()
@@ -200,9 +237,18 @@ def upload(
         raise ReleaseError(f"{url} holds other bytes (sha256 {there}, ours {digest}): versions are immutable; bump rc")
     if existing.status != 404:
         raise ReleaseError(f"GET {url}: HTTP {existing.status or 'no response'}")
-    put = _with_retries(lambda: http("PUT", url, data=path.read_bytes(), auth=auth), f"PUT {url}", sleep)
-    if put.status not in (200, 201, 204):
-        raise ReleaseError(f"PUT {url}: HTTP {put.status or 'no response'}")
+    if is_deb(expected_filename):
+        # The apt repository files it into its pool by the package's own control data.
+        method, target, content_type = "POST", f"{base_url}/", DEB_UPLOAD_CONTENT_TYPE
+    else:
+        method, target, content_type = "PUT", url, "application/octet-stream"
+    sent = _with_retries(
+        lambda: http(method, target, data=path.read_bytes(), auth=auth, content_type=content_type),
+        f"{method} {target}",
+        sleep,
+    )
+    if sent.status not in (200, 201, 204):
+        raise ReleaseError(f"{method} {target}: HTTP {sent.status or 'no response'}")
     check = _with_retries(lambda: http("GET", url, auth=auth), f"GET {url}", sleep)
     if check.status != 200 or hashlib.sha256(check.body).hexdigest() != digest:
         raise ReleaseError(f"{url}: after the upload Nexus serves other bytes (HTTP {check.status})")
@@ -214,7 +260,7 @@ def already_published(
     *, base_url: str, filename: str, auth: str, http: Http = urllib_http, sleep: Callable[[float], None] = time.sleep
 ) -> dict[str, Any]:
     """The receipt for a leg the gate found published: what Nexus serves, as it is now."""
-    url = file_url(base_url, filename)
+    url = published_url(base_url, filename)
     resp = _with_retries(lambda: http("GET", url, auth=auth), f"GET {url}", sleep)
     if resp.status != 200:
         raise ReleaseError(f"the gate found {url} published, but now: HTTP {resp.status or 'no response'}; re-run all")

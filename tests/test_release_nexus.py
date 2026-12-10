@@ -20,12 +20,16 @@ from click.testing import CliRunner
 from ci_infrastructure.release import ReleaseError, nexus
 
 FILENAME = "pkg-2.5.0~rc1-1.x86_64.rpm"
+DEB_FILENAME = "pkg_2.5.0~rc1-1_amd64.deb"
+#: Where the fake apt repository files a POSTed deb, as Nexus does from the package's control data.
+DEB_POOL = f"/pool/p/pkg/{DEB_FILENAME}"
 
 
 class _FakeNexus(http.server.BaseHTTPRequestHandler):
     files: dict[str, bytes] = {}
     fail_next: list[int] = []
     requests: list[tuple[str, str, str | None]] = []
+    content_types: list[str | None] = []
 
     def log_message(self, *args: Any) -> None:
         pass
@@ -46,15 +50,25 @@ class _FakeNexus(http.server.BaseHTTPRequestHandler):
             body = self.files.get(self.path)
             self._reply(404) if body is None else self._reply(200, body)
         elif self.command == "PUT":
+            self.content_types.append(self.headers.get("Content-Type"))
             self.files[self.path] = self.rfile.read(int(self.headers["Content-Length"]))
             self._reply(201)
+        elif self.command == "POST":
+            self.content_types.append(self.headers.get("Content-Type"))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            # Nexus takes an apt upload at the repository URL with its trailing slash only.
+            if not self.path.endswith("/"):
+                self._reply(400)
+                return
+            self.files[self.path.rstrip("/") + DEB_POOL] = body
+            self._reply(200)
 
-    do_GET = do_HEAD = do_PUT = _handle
+    do_GET = do_HEAD = do_PUT = do_POST = _handle
 
 
 @pytest.fixture
 def fake() -> Iterator[tuple[str, type[_FakeNexus]]]:
-    _FakeNexus.files, _FakeNexus.fail_next, _FakeNexus.requests = {}, [], []
+    _FakeNexus.files, _FakeNexus.fail_next, _FakeNexus.requests, _FakeNexus.content_types = {}, [], [], []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeNexus)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -83,6 +97,88 @@ def test_absent_is_uploaded_and_verified(tmp_path: Path, fake: tuple[str, type[_
     assert server.files["/repository/rpm/" + FILENAME] == b"rpm-bytes"
     assert [r[0] for r in server.requests] == ["GET", "PUT", "GET"]
     assert all(r[2] == "Basic dTpzZWNyZXQ=" for r in server.requests)
+    assert server.content_types == ["application/octet-stream"]
+
+
+def _deb(tmp_path: Path, content: bytes = b"deb-bytes") -> tuple[Path, str]:
+    path = tmp_path / DEB_FILENAME
+    path.write_bytes(content)
+    return path, hashlib.sha256(content).hexdigest()
+
+
+def _upload_deb(path: Path, base: str, digest: str) -> dict[str, Any]:
+    return nexus.upload(
+        path, base_url=base, expected_filename=DEB_FILENAME, tested_sha256=digest, auth="u:secret", sleep=lambda s: None
+    )
+
+
+def test_a_deb_is_posted_to_the_repository_and_verified_in_its_pool(
+    tmp_path: Path, fake: tuple[str, type[_FakeNexus]]
+) -> None:
+    base, server = fake
+    path, digest = _deb(tmp_path)
+    receipt = _upload_deb(path, base, digest)
+    assert (receipt["action"], receipt["sha256"], receipt["filename"]) == ("uploaded", digest, DEB_FILENAME)
+    # The receipt names where the file is served, not where it was sent.
+    assert receipt["url"] == base + DEB_POOL
+    assert server.files["/repository/rpm" + DEB_POOL] == b"deb-bytes"
+    assert [r[:2] for r in server.requests] == [
+        ("GET", "/repository/rpm" + DEB_POOL),
+        ("POST", "/repository/rpm/"),
+        ("GET", "/repository/rpm" + DEB_POOL),
+    ]
+    assert all(r[2] == "Basic dTpzZWNyZXQ=" for r in server.requests)
+    assert server.content_types == ["multipart/form-data"]
+
+
+def test_a_published_deb_is_never_posted_again(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
+    base, server = fake
+    path, digest = _deb(tmp_path)
+    server.files["/repository/rpm" + DEB_POOL] = b"deb-bytes"
+    assert _upload_deb(path, base, digest)["action"] == "already-present"
+    server.files["/repository/rpm" + DEB_POOL] = b"rebuilt"
+    with pytest.raises(ReleaseError, match="versions are immutable; bump rc"):
+        _upload_deb(path, base, digest)
+    assert [r[0] for r in server.requests] == ["GET", "GET"]
+
+
+def test_a_refused_deb_post_fails(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
+    base, server = fake
+    path, digest = _deb(tmp_path)
+    server.fail_next = [404, 400]
+    with pytest.raises(ReleaseError, match="POST .*/repository/rpm/: HTTP 400"):
+        _upload_deb(path, base, digest)
+
+
+def test_a_deb_the_pool_does_not_serve_after_the_post_fails(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
+    base, server = fake
+    path, digest = _deb(tmp_path)
+    server.fail_next = [404, 201, 404]
+    with pytest.raises(ReleaseError, match="after the upload Nexus serves other bytes"):
+        _upload_deb(path, base, digest)
+
+
+def test_probe_and_already_published_find_a_deb_in_its_pool(fake: tuple[str, type[_FakeNexus]]) -> None:
+    base, server = fake
+    assert nexus.probe(base, DEB_FILENAME) == "absent"
+    server.files["/repository/rpm" + DEB_POOL] = b"deb-bytes"
+    assert nexus.probe(base, DEB_FILENAME) == "present"
+    assert server.requests[-1][:2] == ("HEAD", "/repository/rpm" + DEB_POOL)
+    receipt = nexus.already_published(base_url=base, filename=DEB_FILENAME, auth="u:p", sleep=lambda s: None)
+    assert (receipt["action"], receipt["url"]) == ("already-published", base + DEB_POOL)
+    assert receipt["sha256"] == hashlib.sha256(b"deb-bytes").hexdigest()
+
+
+def test_published_url() -> None:
+    assert nexus.published_url("https://h/r", FILENAME) == f"https://h/r/{FILENAME}"
+    assert nexus.published_url("https://h/r", DEB_FILENAME) == f"https://h/r/pool/p/pkg/{DEB_FILENAME}"
+    assert (
+        nexus.published_url("https://h/r", "libeckit+x_2.5.0-1_arm64.deb")
+        == "https://h/r/pool/l/libeckit+x/libeckit+x_2.5.0-1_arm64.deb"
+    )
+    for bad in ("Pkg_2.5.0-1_amd64.deb", "pkg.deb", "_2.5.0-1_amd64.deb", "../p_1_amd64.deb"):
+        with pytest.raises(ReleaseError):
+            nexus.published_url("https://h/r", bad)
 
 
 def test_the_same_bytes_are_a_no_op(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
