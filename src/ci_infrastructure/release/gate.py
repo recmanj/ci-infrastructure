@@ -22,7 +22,7 @@ Checks, in order; the first that fails refuses the release:
 8. The workflow file at this commit passes check-cd-workflow.
 9. The release legs, each with its ``_release`` context; refused when they are built on HPC sites
    that sync-tag could not finish (``hpc.sites.plans_for``).
-10. In a publishing mode, each rpm leg already on Nexus is marked ``already-published``: its build
+10. In a publishing mode, each rpm or deb leg already on Nexus is marked ``already-published``: its build
     is skipped, and publish only records it. Never dropped. The probe authenticates with the Nexus
     credential from ``$NEXUS_AUTH`` (the publish credential: the test repositories are private and
     answer an anonymous probe 403); a refused authenticated probe fails the gate. Without it the
@@ -355,7 +355,10 @@ def run_gate(
         for kind_legs in expanded.values():
             for i, leg in enumerate(kind_legs):
                 ctx = leg["_release"]
-                if ctx["channel"] == legs.CHANNEL_RPM and probe(ctx["nexus_target"], ctx["filename"]) == "present":
+                if (
+                    ctx["channel"] in legs.PACKAGE_GENERATORS
+                    and probe(ctx["nexus_target"], ctx["filename"]) == "present"
+                ):
                     print(f"::notice::{ctx['filename']} is on Nexus already: leg {ctx['leg_id']} is not rebuilt")
                     kind_legs[i] = {**leg, "_release": {**ctx, "state": legs.STATE_ALREADY_PUBLISHED}}
     provenance = {

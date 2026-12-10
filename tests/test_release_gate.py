@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from click.testing import CliRunner
-from release_fixtures import HPC_LEG, RPM_LEG, SAMPLE_WORKFLOW, write_release_repo
+from release_fixtures import DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RPM_LEG, SAMPLE_WORKFLOW, write_release_repo
 
 from ci_infrastructure.release import ReleaseError, gate, nexus
 
@@ -169,6 +169,45 @@ def test_a_published_leg_is_marked_never_dropped(root: Path) -> None:
 
 def test_an_unknown_probe_builds(root: Path) -> None:
     assert _gate(root, probe=lambda t, f: "unknown").legs["release-rpm"][0]["_release"]["state"] == "build"
+
+
+def test_deb_legs_are_probed_like_rpm_legs(tmp_path: Path) -> None:
+    write_release_repo(tmp_path, leg=RPM_LEG + DEB_LEG, release_extra=DEB_RELEASE_EXTRA)
+    probed: list[tuple[str, str]] = []
+
+    def probe(target: str, filename: str) -> str:
+        probed.append((target, filename))
+        return "present" if filename.endswith(".deb") else "absent"
+
+    result = _gate(tmp_path, probe=probe, kinds=["release-rpm", "release-deb"])
+    assert probed == [("rocky-9", "pkg-2.5.0~rc1-1.x86_64.rpm"), ("ubuntu-24.04", "pkg_2.5.0~rc1-1_amd64.deb")]
+    assert result.legs["release-rpm"][0]["_release"]["state"] == "build"
+    assert result.legs["release-deb"][0]["_release"]["state"] == "already-published"
+
+
+def test_the_gate_probes_a_deb_where_the_apt_repository_serves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_release_repo(tmp_path, leg=RPM_LEG + DEB_LEG, release_extra=DEB_RELEASE_EXTRA)
+    heads: list[str] = []
+
+    def http(method: str, url: str, **_: Any) -> nexus.Response:
+        heads.append(f"{method} {url}")
+        return nexus.Response(404)
+
+    real_probe = nexus.probe
+    monkeypatch.setattr(
+        nexus, "probe", lambda base, filename, *, auth=None: real_probe(base, filename, auth=auth, http=http)
+    )
+    urls = {"ubuntu-24.04": "https://nexus-test.ecmwf.int/repository/private-ubuntu-noble-stable"}
+    gate.run_gate(
+        _inputs(tmp_path, kinds=["release-deb"], nexus_read_urls=urls, nexus_auth="u:p"),
+        api=Api(),
+        sleep=lambda s: None,
+    )
+    assert heads == [
+        "HEAD https://nexus-test.ecmwf.int/repository/private-ubuntu-noble-stable/pool/p/pkg/pkg_2.5.0~rc1-1_amd64.deb"
+    ]
 
 
 def test_hpc_legs_install_under_the_hpc_root_and_are_not_probed(tmp_path: Path) -> None:
