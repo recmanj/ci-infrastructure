@@ -518,6 +518,7 @@ _HPC_STUBS: Final = {
             chmod +x "$t/bin/pkg-version"
             echo "prefix=$STUB_PREFIX" > "$t/lib64/pkgconfig/pkg.pc"
             echo "prefix=/nowhere" > "$t/lib64/pkgconfig/pkg_test_custom.pc"
+            ln -s missing "$t/bin/pkg-test-link"
             if [ -n "${STUB_LEAK:-}" ]; then echo "set(X $CI_SOURCE_DIR/src)" > "$t/lib64/cmake/pkg/x.cmake"; fi
             if [ -n "${STUB_RPATH:-}" ]; then
               printf 'int main(void){return 0;}\\n' \\
@@ -571,13 +572,17 @@ def _run_hpc_stubbed(tmp_path: Path, release_extra: str = EXCLUDE, **env: str) -
 
 
 def test_the_hpc_script_archives_the_prefix_and_tests_it(tmp_path: Path) -> None:
-    result = _run_hpc_stubbed(tmp_path)
+    result = _run_hpc_stubbed(
+        tmp_path,
+        release_extra='exclude = ["lib64/pkgconfig/pkg_test_*.pc", "bin/pkg-test-link"]\n',
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     archive = tmp_path / "work" / "install" / "key.install.tar.zst"
     names = subprocess.run(["tar", "-tf", str(archive)], capture_output=True, text=True, check=True).stdout.split()
     # Relative to the prefix, and without the excluded file.
     assert "./bin/pkg-version" in names and "./lib64/pkgconfig/pkg.pc" in names
     assert not [n for n in names if "pkg_test_" in n]
+    assert "./bin/pkg-test-link" not in names
     assert "removing" in result.stdout and "pkg_test_custom.pc" in result.stdout
     digest = subprocess.run(["sha256sum", str(archive)], capture_output=True, text=True).stdout.split()[0]
     assert Path(f"{archive}.sha256").read_text().strip() == digest
@@ -613,9 +618,14 @@ def test_the_hpc_script_starts_from_a_clean_install_dir(tmp_path: Path) -> None:
         ({"STUB_SMOKE_FAIL": "1"}, EXCLUDE, ""),
         ({"STUB_LEAK": "1"}, EXCLUDE, "build paths leaked"),
         ({}, 'exclude = ["lib/none_*.pc"]\n', "matched nothing"),
+        (
+            {},
+            'exclude = ["lib64/pkgconfig/pkg_test_*.pc", "bin/old-tool"]\n',
+            "matched nothing in the install tree: bin/old-tool",
+        ),
         ({"SCCACHE_BUCKET": "b"}, EXCLUDE, "SCCACHE_BUCKET is set"),
     ],
-    ids=["smoke", "leak", "stale-exclude", "sccache"],
+    ids=["smoke", "leak", "stale-exclude", "stale-literal-exclude", "sccache"],
 )
 def test_the_hpc_script_fails_without_an_install_test_receipt(
     tmp_path: Path, env: dict[str, str], release_extra: str, message: str

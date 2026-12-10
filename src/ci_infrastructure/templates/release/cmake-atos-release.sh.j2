@@ -79,8 +79,12 @@ _ci_globs=({% for pattern in release.exclude %} {{ pattern | sh }}{% endfor %} )
 for _ci_glob in "${_ci_globs[@]}"; do
   # shellcheck disable=SC2206 # the glob expands here, under the tree
   _ci_found=( "$release_tree"/$_ci_glob )
-  if [ -z "${_ci_found[*]:-}" ]; then _ci_unmatched+=("$_ci_glob"); fi
-  _ci_hits+=("${_ci_found[@]}")
+  # nullglob leaves a literal path in the array even when it is missing.
+  if [[ -e ${_ci_found[0]:-} || -L ${_ci_found[0]:-} ]]; then
+    _ci_hits+=("${_ci_found[@]}")
+  else
+    _ci_unmatched+=("$_ci_glob")
+  fi
 done
 shopt -u nullglob
 if [ -n "${_ci_unmatched[*]:-}" ]; then
