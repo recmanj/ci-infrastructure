@@ -28,7 +28,7 @@ from .._github_api import EXECUTION_HPC_ATOS, EXECUTION_RUNNER, Execution, Manif
 from ..check_cd_workflow import DEPLOYER_IMAGES
 from ..generate_downstream_ci import Manifest, SchemaError, parse_manifest
 from ..hpc.sites import Site, production_roots, site_named
-from ..manifest import ManifestFile, is_release_kind
+from ..manifest import ManifestFile, check_exclude_globs, is_release_kind
 from ..manifest import validate as validate_manifest
 from . import ReleaseError
 from .cpack import HEREDOC_DELIMITER, Generator, cpack_overrides, deb_filename, exclude_script, rpm_filename
@@ -314,6 +314,19 @@ def job_key(package_name: str, tag_part: str, leg: str, sha: str) -> str:
     return sanitise_id(f"{package_name}-{tag_part}-{leg}-{sha[:8]}")
 
 
+def _leg_exclude(kind: str, leg: Mapping[str, Any], default: Sequence[str]) -> tuple[str, ...]:
+    """The leg's own `exclude`, which replaces `[release] exclude`: legs of one repo may ship different files."""
+    if "exclude" not in leg:
+        return tuple(default)
+    globs = leg["exclude"]
+    if not isinstance(globs, list) or not all(isinstance(g, str) for g in globs):
+        raise ReleaseError(f"[matrix.{kind}] exclude {globs!r}: a list of globs, as [release] exclude")
+    try:
+        return check_exclude_globs(tuple(globs))
+    except ValueError as exc:
+        raise ReleaseError(f"[matrix.{kind}] exclude: {exc}") from exc
+
+
 def release_context(
     rm: ReleaseManifest,
     kind: str,
@@ -335,6 +348,7 @@ def release_context(
     lid = leg_id(kind, leg, compiler_inputs)
     # One repo may ship several packages (a server and a UI): a package leg may name its own.
     name = str(leg.get("package-name", rm.package_name))
+    exclude = _leg_exclude(kind, leg, meta.exclude)
     ctx: dict[str, Any] = {
         "mode": version.mode,
         "tag": version.tag or "",
@@ -348,7 +362,7 @@ def release_context(
         "sha": event.sha,
         "head_sha": event.head_sha,
         "state": state,
-        "exclude": list(meta.exclude),
+        "exclude": list(exclude),
     }
     if channel == CHANNEL_HPC_MODULE:
         # The version directory and module version: the tag as pushed, as v2 names them (``2.5.0-rc1``,
@@ -414,7 +428,7 @@ def release_context(
                 install_prefix=prefix,
                 package_release=PACKAGE_RELEASE,
             ),
-            "exclude_script": exclude_script(meta.exclude, install_prefix=prefix),
+            "exclude_script": exclude_script(exclude, install_prefix=prefix),
             # install-test-package checks a package's RUNPATH against its prefix alone.
             "runpath_roots": [],
             "install_test_packages": install_test_packages(kind, leg),
@@ -430,7 +444,7 @@ def release_context(
         "sha": event.sha,
         "head_sha": event.head_sha,
         "filename": filename,
-        "exclude": list(meta.exclude),
+        "exclude": list(exclude),
         "container": leg.get("container"),
         "options": leg.get("options"),
         "build_type": leg.get("build-type"),

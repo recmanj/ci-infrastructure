@@ -72,6 +72,23 @@ _RELEASE_PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+-]+$")
 _RELEASE_EXCLUDE_RE: Final = re.compile(r"^[A-Za-z0-9._+@=,~*?\[\]/-]+$")
 
 
+def check_exclude_globs(v: tuple[str, ...]) -> tuple[str, ...]:
+    """The rules of a release `exclude` list, in `[release]` or on a leg."""
+    for pattern in v:
+        parts = pattern.split("/")
+        if not pattern or pattern.startswith("/"):
+            raise ValueError(f"must be a non-empty glob relative to the install prefix, got {pattern!r}")
+        if not _RELEASE_EXCLUDE_RE.fullmatch(pattern):
+            raise ValueError(f"must match {_RELEASE_EXCLUDE_RE.pattern!r}, got {pattern!r}")
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError(f"must have no empty, '.' or '..' path component, got {pattern!r}")
+        if "**" in pattern:
+            raise ValueError(f"'**' is not recursive in CMake file(GLOB); name each directory, got {pattern!r}")
+    if len(set(v)) != len(v):
+        raise ValueError(f"lists a glob twice: {list(v)}")
+    return v
+
+
 def is_release_kind(kind: str) -> bool:
     return kind.startswith(RELEASE_KIND_PREFIX)
 
@@ -701,19 +718,7 @@ class ReleaseTable(_Table):
     @field_validator("exclude")
     @classmethod
     def _exclude_globs(cls, v: tuple[str, ...]) -> tuple[str, ...]:
-        for pattern in v:
-            parts = pattern.split("/")
-            if not pattern or pattern.startswith("/"):
-                raise ValueError(f"must be a non-empty glob relative to the install prefix, got {pattern!r}")
-            if not _RELEASE_EXCLUDE_RE.fullmatch(pattern):
-                raise ValueError(f"must match {_RELEASE_EXCLUDE_RE.pattern!r}, got {pattern!r}")
-            if any(part in ("", ".", "..") for part in parts):
-                raise ValueError(f"must have no empty, '.' or '..' path component, got {pattern!r}")
-            if "**" in pattern:
-                raise ValueError(f"'**' is not recursive in CMake file(GLOB); name each directory, got {pattern!r}")
-        if len(set(v)) != len(v):
-            raise ValueError(f"lists a glob twice: {list(v)}")
-        return v
+        return check_exclude_globs(v)
 
 
 class ManifestFile(_Table):

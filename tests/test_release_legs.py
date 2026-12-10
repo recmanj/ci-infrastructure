@@ -100,6 +100,24 @@ def test_an_rpm_leg_builds_on_a_runner(tmp_path: Path) -> None:
         legs.expand(legs.load(manifest), ["release-rpm"], _event())
 
 
+def test_a_legs_exclude_replaces_the_release_tables(tmp_path: Path) -> None:
+    extra = 'exclude = ["bin/tool.py"]\n'
+    rm = legs.load(write_release_repo(tmp_path, release_extra=extra))
+    [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
+    assert leg["_release"]["exclude"] == ["bin/tool.py"] and "bin/tool.py" in leg["_release"]["exclude_script"]
+    own = RPM_LEG.replace('channel = "rpm"\n', 'channel = "rpm"\nexclude = []\n')
+    rm = legs.load(write_release_repo(tmp_path, leg=own, release_extra=extra))
+    [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
+    assert leg["_release"]["exclude"] == [] and leg["_release"]["exclude_script"] == ""
+
+
+@pytest.mark.parametrize("value", ['"bin/x"', '["/abs"]', '["a/../b"]'])
+def test_a_malformed_leg_exclude_is_refused(tmp_path: Path, value: str) -> None:
+    own = RPM_LEG.replace('channel = "rpm"\n', f'channel = "rpm"\nexclude = {value}\n')
+    with pytest.raises(ReleaseError, match="exclude"):
+        legs.expand(legs.load(write_release_repo(tmp_path, leg=own)), ["release-rpm"], _event())
+
+
 def test_a_package_leg_may_name_its_own_package(tmp_path: Path) -> None:
     named = RPM_LEG.replace('channel = "rpm"\n', 'channel = "rpm"\npackage-name = "pkg-ui"\n')
     assert named != RPM_LEG

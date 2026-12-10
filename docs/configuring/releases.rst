@@ -171,6 +171,8 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
   digit, no ``.rpm`` or ``.deb``): no option, file or repository URL.
   Optionally ``package-name``, for a repo that ships more than one package (a server and a UI,
   each leg with its own preset in ``options``); the default is ``[release] package-name``.
+  Such a leg may also carry its own ``exclude``, which replaces ``[release] exclude`` for it:
+  every glob must match, and a package without the server does not install the server's files.
 - ``deb`` (``execution = "runner"``): as ``rpm``, in Debian's names: ``arch = "amd64"`` (an rpm
   leg's ``x86_64`` is refused here, and ``amd64`` on an rpm leg), a package name of
   ``[a-z0-9.+-]``, and ``[release] maintainer`` (the Maintainer field). The build installs
