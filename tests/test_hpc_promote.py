@@ -151,6 +151,23 @@ def test_promote_installs_the_tested_bytes_read_only(setup: dict[str, Any]) -> N
     )
 
 
+def test_a_prefix_the_build_did_not_configure_for_is_warned_about(
+    setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Build and promote run as different users: a root under $SCRATCH expands differently for each."""
+    build_dir(setup["build"], setup["ctx"])
+    receipt = setup["build"] / f"itest-{setup['ctx']['leg_id']}.json"
+    itest = json.loads(receipt.read_text())
+    receipt.write_text(json.dumps({**itest, "prefix": str(setup["prefix"])}))
+    _promote(setup)
+    assert "::warning::" not in capsys.readouterr().out
+    _make_writable(setup["prefix"].parent)
+    shutil.rmtree(setup["prefix"])
+    receipt.write_text(json.dumps({**itest, "prefix": "/scratch/citester/elsewhere"}))
+    assert _promote(setup)["action"] == "promoted"
+    assert "install-tested for /scratch/citester/elsewhere" in capsys.readouterr().out
+
+
 def test_promoting_the_same_bytes_again_is_a_no_op(setup: dict[str, Any]) -> None:
     build_dir(setup["build"], setup["ctx"])
     _promote(setup)

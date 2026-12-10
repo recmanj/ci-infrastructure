@@ -330,6 +330,20 @@ def check_no_production_alias(conn: Any, prefix: str) -> None:
             )
 
 
+def _warn_if_tested_elsewhere(archive_dir: Path, ctx: Mapping[str, Any], prefix: str) -> None:
+    """The build configured for the prefix as its user expands it; under $SCRATCH that is another user's tree."""
+    try:
+        itest = json.loads((archive_dir / release_tree.itest_name(str(ctx["leg_id"]))).read_text())
+    except (OSError, ValueError):
+        return
+    built_for = itest.get("prefix") if isinstance(itest, dict) else None
+    if isinstance(built_for, str) and built_for and built_for != prefix:
+        print(
+            f"::warning::{ctx['prefix']} is {prefix} for this user, but the build configured and install-tested "
+            f"for {built_for}: files that name their own prefix (pkg-config, compiled-in paths) point there"
+        )
+
+
 def run_promote(
     conn: Any,
     *,
@@ -357,6 +371,8 @@ def run_promote(
         print(f"{build.archive.name}: {members} members, safe to unpack; sha256 {build.sha256}, install-tested")
     prefix = resolve_remote_path(conn, str(ctx["prefix"]))
     root = resolve_remote_path(conn, check_lock_root(lock_root))
+    if build.archive is not None:
+        _warn_if_tested_elsewhere(archive_dir, ctx, prefix)
     try:
         check_install_prefix(prefix, allow_production=allow_production)
     except ReleaseError as exc:
