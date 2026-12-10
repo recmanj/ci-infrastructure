@@ -2,14 +2,16 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""actions/install-test-package's script, with dnf and rpm stubbed: what it checks, and its receipt."""
+"""actions/install-test-package's script, its package managers stubbed: what it checks, and its receipt."""
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import stat
 import subprocess
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,8 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 JOB_KEY = "pkg-2.5.0-rc1-rpm-rocky-9-gxx-11-01234567"
 ROCKY_9 = 'NAME="Rocky Linux"\nID="rocky"\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="Rocky Linux 9.6 (Blue Onyx)"\n'
 FEDORA_43 = 'NAME="Fedora Linux"\nID=fedora\nPRETTY_NAME="Fedora Linux 43 (Container Image)"\n'
+DEB_FILENAME = "pkg_2.5.0~rc1-1_amd64.deb"
+UBUNTU_24 = 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nNAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n'
 
 
 def _build_meta(**release: Any) -> str:
@@ -42,7 +46,13 @@ def _script() -> str:
 def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in {"dnf": 'echo "dnf $*" >> "$STUB_LOG"', "rpm": 'printf "%s\\n" $STUB_RPM_FILES'}.items():
+    stubs = {
+        "dnf": 'echo "dnf $*" >> "$STUB_LOG"',
+        "rpm": 'printf "%s\\n" $STUB_RPM_FILES',
+        "apt-get": 'echo "apt-get $* (DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-})" >> "$STUB_LOG"',
+        "dpkg-deb": '[ "$1" = --fsys-tarfile ] && [ "$2" = "./$FILENAME" ] && cat "$STUB_DEB_TAR"',
+    }
+    for name, body in stubs.items():
         stub = bin_dir / name
         stub.write_text(f"#!/bin/bash\n{body}\n")
         stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
@@ -72,6 +82,29 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
         "OUTPUT_DIR": str(tmp_path / "itest"),
         "OS_RELEASE": str(os_release),
     }
+
+
+def _as_deb(env: dict[str, str], tmp_path: Path, *extra: str) -> dict[str, str]:
+    """The same package as a deb on Ubuntu: its data archive holds the prefix's tree and `extra`.
+
+    As dpkg-deb builds it: ``./`` first, then every directory down to each file, named ``./a/b/``.
+    """
+    package = tmp_path / "package"
+    (package / FILENAME).rename(package / DEB_FILENAME)
+    digest = hashlib.sha256(b"rpm-bytes").hexdigest()
+    (package / "SHA256SUMS").write_text(f"{digest}  {DEB_FILENAME}\n")
+    (tmp_path / "os-release").write_text(UBUNTU_24)
+    files = [Path(env["PREFIX"]) / "lib" / "cmake" / "pkg-config.cmake", *map(Path, extra)]
+    dirs = sorted({str(d) for f in files for d in f.parents})
+    tar_path = tmp_path / "data.tar"
+    with tarfile.open(tar_path, "w") as tar:
+        for d in dirs:
+            info = tarfile.TarInfo("." + d.rstrip("/"))
+            info.type = tarfile.DIRTYPE
+            tar.addfile(info)
+        for f in files:
+            tar.addfile(tarfile.TarInfo(f".{f}"), io.BytesIO(b""))
+    return {**env, "FILENAME": DEB_FILENAME, "STUB_DEB_TAR": str(tar_path), "STUB_RPM_FILES": ""}
 
 
 def _run(env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -146,10 +179,36 @@ def test_findings_fail_without_a_receipt(tmp_path: Path) -> None:
     assert not list((tmp_path / "itest").glob("*.json"))
 
 
-def test_only_rpms(tmp_path: Path) -> None:
+def test_only_rpms_and_debs(tmp_path: Path) -> None:
     env = _setup(tmp_path)
-    env["FILENAME"] = "pkg.deb"
-    assert "rpms only" in _run(env, tmp_path).stderr
+    env["FILENAME"] = "pkg.tar.gz"
+    assert "installs rpms and debs only" in _run(env, tmp_path).stderr
+
+
+def test_a_clean_deb_passes_installed_with_apt_get(tmp_path: Path) -> None:
+    env = _as_deb(_setup(tmp_path), tmp_path)
+    result = _run(env, tmp_path)
+    assert result.returncode == 0, result.stderr
+    # No dnf on a Debian image, and nothing asks a question.
+    assert (tmp_path / "dnf.log").read_text().splitlines() == [
+        "apt-get update (DEBIAN_FRONTEND=noninteractive)",
+        f"apt-get -y install binutils ./{DEB_FILENAME} (DEBIAN_FRONTEND=noninteractive)",
+    ]
+    receipt: dict[str, Any] = json.loads((tmp_path / "itest" / "itest-rpm-rocky-9-gxx-11.json").read_text())
+    assert (receipt["result"], receipt["filename"]) == ("passed", DEB_FILENAME)
+    assert receipt["sha256"] == hashlib.sha256(b"rpm-bytes").hexdigest()
+    assert (receipt["sha"], receipt["job_key"]) == (SHA, JOB_KEY)
+    assert receipt["os"] == "Ubuntu 24.04.3 LTS"
+
+
+@pytest.mark.parametrize("stray", ["/usr/bin/stray", f"/usr/lib/.build-id/0f/{'a' * 38}"], ids=["bin", "build-id"])
+def test_a_deb_with_files_outside_the_prefix_fails(tmp_path: Path, stray: str) -> None:
+    """rpmbuild's build-id links are allowed in an rpm only: in a deb they are stray files."""
+    env = _as_deb(_setup(tmp_path), tmp_path, stray)
+    result = _run(env, tmp_path)
+    assert result.returncode != 0
+    assert f"{stray} is outside" in result.stderr
+    assert not list((tmp_path / "itest").glob("*.json"))
 
 
 def test_a_package_without_its_build_identity_fails(tmp_path: Path) -> None:
