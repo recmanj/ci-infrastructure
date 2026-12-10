@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from release_fixtures import HPC_LEG, RPM_LEG, write_release_repo
+from release_fixtures import DEB_INCLUDE, DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RPM_LEG, write_release_repo
 
 from ci_infrastructure import ci_yml
 from ci_infrastructure.hpc.sites import production_roots
@@ -69,7 +69,7 @@ def test_package_name_comes_from_release_table(tmp_path: Path) -> None:
     [
         (('options = "release"\n', ""), "needs 'options'"),
         (('options = "release"\n', 'options = "release"\ntests = false\n'), "runs its tests"),
-        (('channel = "rpm"', 'channel = "deb"'), "builds \\['hpc-module', 'rpm'\\] only"),
+        (('channel = "rpm"', 'channel = "conda"'), "builds \\['deb', 'hpc-module', 'rpm'\\] only"),
         (('channel = "rpm"', 'channel = "hpc-module"'), "builds on 'hpc-atos'"),
         (("eccr.ecmwf.int/public-ci-images/rocky9", "docker.io/rocky9"), "is not from eccr.ecmwf.int/"),
         (("eccr.ecmwf.int/docker-hub-proxy", "docker.io"), "install-test-image"),
@@ -81,6 +81,7 @@ def test_package_name_comes_from_release_table(tmp_path: Path) -> None:
         (('install-prefix = "/opt/ecmwf"', 'install-prefix = "//usr/local/apps/pkg"'), "normalised"),
         (('install-prefix = "/opt/ecmwf"', 'install-prefix = "//opt/ecmwf"'), "normalised"),
         (('arch = "x86_64"', 'arch = "x86 64"'), "arch"),
+        (('arch = "x86_64"', 'arch = "amd64"'), "the rpm name of this arch is 'x86_64'"),
         (('job-script = "./.ci/build.sh.j2"', 'job-script = "./.ci/build.sh"'), ".j2 recipe"),
     ],
 )
@@ -103,6 +104,72 @@ def test_an_rpm_leg_has_no_runpath_roots(tmp_path: Path) -> None:
     rm = legs.load(write_release_repo(tmp_path))
     [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
     assert leg["_release"]["runpath_roots"] == []
+
+
+# --- deb legs --------------------------------------------------------------------------------------------
+
+
+def _deb(tmp_path: Path, tag: str | None = "2.5.0-rc1", leg: str = DEB_LEG, extra: str = DEB_RELEASE_EXTRA) -> Any:
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + leg, release_extra=extra))
+    return legs.expand(rm, ["release-deb"], _event(tag))["release-deb"]
+
+
+def test_a_deb_leg_gets_debians_file_name_and_version(tmp_path: Path) -> None:
+    [leg] = _deb(tmp_path)
+    ctx = leg["_release"]
+    assert (ctx["channel"], ctx["cpack_generator"]) == ("deb", "DEB")
+    assert (ctx["pkg_version"], ctx["pkg_release"]) == ("2.5.0~rc1", "1")
+    assert ctx["filename"] == "pkg_2.5.0~rc1-1_amd64.deb"
+    assert ctx["leg_id"] == "deb-ubuntu-24.04-gxx-13"
+    assert ctx["nexus_target"] == "ubuntu-24.04"
+    assert ctx["runpath_roots"] == []
+    assert 'set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT" CACHE STRING "" FORCE)' in ctx["cpack_overrides"]
+    assert 'set(CPACK_DEBIAN_PACKAGE_MAINTAINER "software@ecmwf.int" CACHE STRING "" FORCE)' in ctx["cpack_overrides"]
+    assert "CPACK_RPM" not in ctx["cpack_overrides"]
+    assert json.loads(ctx["build_meta"])["filename"] == "pkg_2.5.0~rc1-1_amd64.deb"
+
+
+def test_a_deb_rehearsal_has_the_plain_version(tmp_path: Path) -> None:
+    [leg] = _deb(tmp_path, tag=None)
+    assert leg["_release"]["filename"] == "pkg_2.5.0-1_amd64.deb"
+
+
+def test_one_kind_may_hold_rpm_and_deb_legs(tmp_path: Path) -> None:
+    rm = legs.load(
+        write_release_repo(
+            tmp_path, leg=RPM_LEG + DEB_INCLUDE.format(kind="release-rpm"), release_extra=DEB_RELEASE_EXTRA
+        )
+    )
+    out = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
+    assert [leg["_release"]["filename"] for leg in out] == ["pkg-2.5.0~rc1-1.x86_64.rpm", "pkg_2.5.0~rc1-1_amd64.deb"]
+
+
+@pytest.mark.parametrize(
+    ("change", "extra", "match"),
+    [
+        (('arch = "amd64"', 'arch = "x86_64"'), DEB_RELEASE_EXTRA, "the deb name of this arch is 'amd64'"),
+        (('arch = "amd64"', 'arch = "aarch64"'), DEB_RELEASE_EXTRA, "the deb name of this arch is 'arm64'"),
+        (('nexus-target = "ubuntu-24.04"\n', ""), DEB_RELEASE_EXTRA, "needs 'nexus-target'"),
+        (("eccr.ecmwf.int/docker-hub-proxy", "docker.io"), DEB_RELEASE_EXTRA, "install-test-image"),
+        (
+            ('install-prefix = "/opt/ecmwf"', 'install-prefix = "/usr/local/apps/pkg"'),
+            DEB_RELEASE_EXTRA,
+            "allow-production",
+        ),
+        (("", ""), "", "a deb needs \\[release\\] maintainer"),
+        (("", ""), DEB_RELEASE_EXTRA + 'package-name = "Pkg"\n', "a deb's package name must match"),
+        (("", ""), DEB_RELEASE_EXTRA + 'package-name = "pkg_x"\n', "a deb's package name must match"),
+    ],
+)
+def test_deb_leg_validation(tmp_path: Path, change: tuple[str, str], extra: str, match: str) -> None:
+    with pytest.raises(ReleaseError, match=match):
+        _deb(tmp_path, leg=DEB_LEG.replace(*change), extra=extra)
+
+
+def test_a_deb_leg_builds_on_a_runner(tmp_path: Path) -> None:
+    leg = DEB_LEG.replace("publishes = false\n", 'publishes = false\nexecution = "hpc-atos"\n')
+    with pytest.raises(ReleaseError, match="the deb channel builds on 'runner'"):
+        _deb(tmp_path, leg=leg)
 
 
 @pytest.mark.parametrize("root", production_roots())

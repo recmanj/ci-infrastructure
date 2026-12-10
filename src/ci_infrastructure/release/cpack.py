@@ -145,3 +145,8 @@ file(WRITE "${{CMAKE_CURRENT_LIST_DIR}}/{EXCLUDE_DONE_MARKER}" "")
 def rpm_filename(package_name: str, version: str, package_release: str, arch: str) -> str:
     """What ``CPACK_RPM_FILE_NAME=RPM-DEFAULT`` names the package: rpmbuild's own scheme."""
     return f"{package_name}-{version}-{package_release}.{arch}.rpm"
+
+
+def deb_filename(package_name: str, version: str, package_release: str, arch: str) -> str:
+    """What ``CPACK_DEBIAN_FILE_NAME=DEB-DEFAULT`` names the package: Debian's own scheme."""
+    return f"{package_name}_{version}-{package_release}_{arch}.deb"

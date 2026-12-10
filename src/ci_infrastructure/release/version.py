@@ -7,11 +7,12 @@
 A tag is ``<prefix>X.Y.Z[.W]`` with an optional ``-rc<N>``, case-insensitive (``-RC1`` too).
 Only ``-rcN`` is a prerelease; ``-alpha``, ``-beta`` and the like are not release tags.
 
-- release: tag ``2.5.1``, rpm ``2.5.1-1``, VERSION ``2.5.1``;
-- prerelease: tag ``2.5.1-rc1`` (or ``-RC1``), rpm ``2.5.1~rc1-1``, VERSION ``2.5.1``;
-- rehearsal: no tag, rpm ``2.5.1-1`` (never published), VERSION ``2.5.1``.
+- release: tag ``2.5.1``, rpm and deb ``2.5.1-1``, VERSION ``2.5.1``;
+- prerelease: tag ``2.5.1-rc1`` (or ``-RC1``), rpm and deb ``2.5.1~rc1-1``, VERSION ``2.5.1``;
+- rehearsal: no tag, rpm and deb ``2.5.1-1`` (never published), VERSION ``2.5.1``.
 
-The rc rpm sorts before the release (``~``). v2 published rc rpms under the plain VERSION.
+The rc package sorts before the release (``~``, in rpm and dpkg alike). v2 published rc packages
+under the plain VERSION.
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ class ReleaseVersion:
 
     @property
     def deb_version(self) -> str:
+        """Debian upstream version: the same, ``~`` sorts first in dpkg too."""
         return self.rpm_version
 
     @property

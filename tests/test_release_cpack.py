@@ -20,6 +20,7 @@ from ci_infrastructure.release.cpack import (
     HEREDOC_DELIMITER,
     cmake_escape,
     cpack_overrides,
+    deb_filename,
     exclude_script,
     rpm_filename,
 )
@@ -74,6 +75,10 @@ def test_unknown_generator_and_heredoc_delimiter_are_refused() -> None:
 
 def test_rpm_filename_is_rpmbuilds_default() -> None:
     assert rpm_filename("eckit-cd-test", "2.5.0~rc1", "1", "x86_64") == "eckit-cd-test-2.5.0~rc1-1.x86_64.rpm"
+
+
+def test_deb_filename_is_debians_default() -> None:
+    assert deb_filename("eckit-cd-test", "2.5.0~rc1", "1", "amd64") == "eckit-cd-test_2.5.0~rc1-1_amd64.deb"
 
 
 def test_no_exclusion_no_script() -> None:

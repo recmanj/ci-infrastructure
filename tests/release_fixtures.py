@@ -44,6 +44,34 @@ c-flags = "-fno-fast-math"
 cxx-flags = "-fno-fast-math"
 """
 
+#: A deb leg of the kind named by {kind}; DEB_LEG puts it in its own, [matrix.release-deb].
+DEB_INCLUDE: Final = """
+[[matrix.{kind}.include]]
+job-script = "./.ci/build.sh.j2"
+channel = "deb"
+platform = "ubuntu-24.04"
+cxx-compiler = "g++-13"
+c-compiler = "gcc-13"
+container = "eccr.ecmwf.int/public-ci-images/ubuntu24.04-gcc13-gfortran13:latest"
+runs-on = "arc-runner-very-large"
+build-type = "Release"
+options = "release"
+install-prefix = "/opt/ecmwf"
+arch = "amd64"
+nexus-target = "ubuntu-24.04"
+install-test-image = "eccr.ecmwf.int/docker-hub-proxy/library/ubuntu:24.04"
+install-test-command = "/opt/ecmwf/bin/pkg-version"
+c-flags = "-fno-fast-math"
+cxx-flags = "-fno-fast-math"
+"""
+
+#: The [matrix.release-deb] kind with one leg; append it to RPM_LEG, with DEB_RELEASE_EXTRA.
+DEB_LEG: Final = '\n[matrix.release-deb]\npackages = ["pkg-release"]\npublishes = false\n' + DEB_INCLUDE.format(
+    kind="release-deb"
+)
+#: A deb needs a maintainer.
+DEB_RELEASE_EXTRA: Final = 'maintainer = "software@ecmwf.int"\n'
+
 #: The [matrix.release-hpc] kind with one leg, shaped like eckit-cd-test's; append it to RPM_LEG.
 HPC_LEG: Final = """
 [matrix.release-hpc]

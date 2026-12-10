@@ -4,8 +4,8 @@
 
 """Release legs: the manifest's `[matrix.release-*]` legs, validated, each with its ``_release`` context.
 
-Two channels: ``rpm`` (built on a runner, published to Nexus) and ``hpc-module`` (built on Atos,
-installed under ``<hpc root>/<package>/<version>/...``, by default a dry-run root in ``$SCRATCH``).
+Three channels: ``rpm`` and ``deb`` (built on a runner, published to Nexus) and ``hpc-module`` (built
+on Atos, installed under ``<hpc root>/<package>/<version>/...``, by default a dry-run root in ``$SCRATCH``).
 
 ``_release`` is everything the release overlay templates read as ``release``; it is rendered
 here, once, so the job script needs nothing but bash (and ``ci-infrastructure-render --release``
@@ -31,7 +31,7 @@ from ..hpc.sites import Site, production_roots, site_named
 from ..manifest import ManifestFile, is_release_kind
 from ..manifest import validate as validate_manifest
 from . import ReleaseError
-from .cpack import HEREDOC_DELIMITER, cpack_overrides, exclude_script, rpm_filename
+from .cpack import HEREDOC_DELIMITER, Generator, cpack_overrides, deb_filename, exclude_script, rpm_filename
 from .detect import ReleaseEvent
 from .version import MODE_RELEASE, PACKAGE_RELEASE
 
@@ -40,14 +40,25 @@ STATE_BUILD: Final[State] = "build"
 STATE_ALREADY_PUBLISHED: Final[State] = "already-published"
 
 CHANNEL_RPM: Final = "rpm"
+CHANNEL_DEB: Final = "deb"
 CHANNEL_HPC_MODULE: Final = "hpc-module"
+#: The channels that build a system package with CPack and publish it to Nexus.
+PACKAGE_GENERATORS: Final[Mapping[str, Generator]] = {CHANNEL_RPM: "RPM", CHANNEL_DEB: "DEB"}
 #: Channels milestone 1 builds; each maps to its CPack generator ("" = none: an install tree).
-CHANNELS: Final[Mapping[str, str]] = {CHANNEL_RPM: "RPM", CHANNEL_HPC_MODULE: ""}
+CHANNELS: Final[Mapping[str, str]] = {**PACKAGE_GENERATORS, CHANNEL_HPC_MODULE: ""}
 #: The lane each channel builds in.
 CHANNEL_EXECUTION: Final[Mapping[str, Execution]] = {
     CHANNEL_RPM: EXECUTION_RUNNER,
+    CHANNEL_DEB: EXECUTION_RUNNER,
     CHANNEL_HPC_MODULE: EXECUTION_HPC_ATOS,
 }
+#: Per package channel, the other format's names for an arch and what this one calls it.
+_FOREIGN_ARCH: Final[Mapping[str, Mapping[str, str]]] = {
+    CHANNEL_RPM: {"amd64": "x86_64", "arm64": "aarch64", "ppc64el": "ppc64le", "all": "noarch"},
+    CHANNEL_DEB: {"x86_64": "amd64", "aarch64": "arm64", "ppc64le": "ppc64el", "noarch": "all"},
+}
+#: Debian policy's package name; CPack would lower-case anything else, so the file would not match.
+_DEB_PACKAGE_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
 
 #: Release builds and their install-test images come from our registry only.
 TRUSTED_REGISTRY: Final = "eccr.ecmwf.int/"
@@ -214,6 +225,8 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
         )
     for key in ("arch", "nexus-target"):
         _require_token(kind, leg, key)
+    if (native := _FOREIGN_ARCH[channel].get(leg["arch"])) is not None:
+        raise ReleaseError(f"[matrix.{kind}] arch {leg['arch']!r}: the {channel} name of this arch is {native!r}")
     check_install_prefix(leg.get("install-prefix"), allow_production=allow_production)
 
 
@@ -342,22 +355,35 @@ def release_context(
         }
     else:
         prefix = str(leg["install-prefix"])
+        if channel == CHANNEL_DEB:
+            if not _DEB_PACKAGE_NAME_RE.fullmatch(rm.package_name):
+                raise ReleaseError(
+                    f"[matrix.{kind}] a deb's package name must match {_DEB_PACKAGE_NAME_RE.pattern}, got "
+                    f"{rm.package_name!r}: set [release] package-name"
+                )
+            if not meta.maintainer:
+                raise ReleaseError(f"[matrix.{kind}] a deb needs [release] maintainer (its Maintainer field)")
+            pkg_version = version.deb_version
+            filename = deb_filename(rm.package_name, pkg_version, PACKAGE_RELEASE, str(leg["arch"]))
+        else:
+            pkg_version = version.rpm_version
+            filename = rpm_filename(rm.package_name, pkg_version, PACKAGE_RELEASE, str(leg["arch"]))
         ctx |= {
-            "pkg_version": version.rpm_version,
+            "pkg_version": pkg_version,
             "pkg_release": PACKAGE_RELEASE,
             "prefix": prefix,
-            "filename": rpm_filename(rm.package_name, version.rpm_version, PACKAGE_RELEASE, str(leg["arch"])),
+            "filename": filename,
             "nexus_target": str(leg["nexus-target"]),
             "cpack_overrides": cpack_overrides(
                 meta,
-                generator="RPM",
+                generator=PACKAGE_GENERATORS[channel],
                 package_name=rm.package_name,
-                version=version.rpm_version,
+                version=pkg_version,
                 install_prefix=prefix,
                 package_release=PACKAGE_RELEASE,
             ),
             "exclude_script": exclude_script(meta.exclude, install_prefix=prefix),
-            # install-test-package checks an rpm's RUNPATH against its prefix alone.
+            # install-test-package checks a package's RUNPATH against its prefix alone.
             "runpath_roots": [],
         }
     ctx["prefix_sh"] = prefix_shell_word(prefix)
