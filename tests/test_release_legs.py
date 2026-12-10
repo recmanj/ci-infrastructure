@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from release_fixtures import HPC_LEG, RPM_LEG, write_release_repo
 
+from ci_infrastructure.hpc.sites import production_roots
 from ci_infrastructure.release import ReleaseError, legs
 from ci_infrastructure.release.detect import ReleaseEvent
 from ci_infrastructure.release.version import parse_tag, rehearsal_version
@@ -100,9 +101,11 @@ def test_an_rpm_leg_has_no_runpath_roots(tmp_path: Path) -> None:
     assert leg["_release"]["runpath_roots"] == []
 
 
-@pytest.mark.parametrize("root", legs.HPC_RUNPATH_ROOTS)
-def test_each_hpc_runpath_root_is_a_plain_prefix(root: str) -> None:
+@pytest.mark.parametrize("root", production_roots())
+def test_each_production_root_is_a_plain_prefix_refused_without_allow_production(root: str) -> None:
     assert legs.check_install_prefix(root, allow_production=True) == root
+    with pytest.raises(ReleaseError, match="allow-production"):
+        legs.check_install_prefix(f"{root}/pkg")
 
 
 # --- hpc-module legs ------------------------------------------------------------------------------------
@@ -144,6 +147,22 @@ def test_a_release_is_tagged_new_and_a_rehearsal_has_the_project_version(tmp_pat
     ctx = _hpc(tmp_path, None)["_release"]
     assert ctx["prefix"] == "$SCRATCH/cd-v3-dry-run/pkg/2.5.0/GNU/8.5"
     assert ctx["job_key"] == "pkg-rehearsal-hpc-hpc-atos-gnu-gxx-8-01234567"
+
+
+_LUMI_LEG = HPC_LEG.replace('site = "hpc-batch"', 'site = "lumi"')
+
+
+def test_a_site_without_a_production_root_takes_only_a_variable_root(tmp_path: Path) -> None:
+    ctx = _hpc(tmp_path, leg=_LUMI_LEG)["_release"]
+    assert ctx["prefix"] == "$SCRATCH/cd-v3-dry-run/pkg/2.5.0-rc1/GNU/8.5"
+    assert ctx["runpath_roots"] == []
+    with pytest.raises(ReleaseError, match="site 'lumi' has no production-root"):
+        _hpc(tmp_path, leg=_LUMI_LEG, hpc_root="/appl/local/x", allow_production=True)
+
+
+def test_a_site_sites_yml_does_not_list_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ReleaseError, match="site 'elsewhere' is not in sites.yml"):
+        _hpc(tmp_path, leg=HPC_LEG.replace('site = "hpc-batch"', 'site = "elsewhere"'))
 
 
 @pytest.mark.parametrize("root", ["/ec/res4/scratch/me/cd", "$HOME/cd-v3", "$HPCPERM/x/y"])

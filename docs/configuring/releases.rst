@@ -313,8 +313,8 @@ other mode in a release: it would use the CI artifact store):
    ``LD_LIBRARY_PATH``, and none in those trees; no build path (``$TMPDIR``, the source and
    staging trees, ``github-ci/``) may be in a CMake, pkg-config or ``share/`` file; and the smoke
    command runs in the unpacked prefix. A tree that is not relocatable fails here. A module
-   outside ``/usr/local/apps`` is refused: allowing another root is a ci-infrastructure change
-   (``HPC_RUNPATH_ROOTS`` in ``release/legs.py``).
+   outside ``/usr/local/apps`` is refused: the root is the site's ``production-root`` in
+   ``hpc/sites.yml``, so allowing another is a ci-infrastructure change.
 5. ``build-on-hpc`` fetches the archive and its sidecars, never unpacked, and refuses them unless
    the install test passed exactly that digest, for that commit and job key. They are uploaded as
    ``release-<job_key>``: the archive, ``SHA256SUMS``, ``build-meta.json``,

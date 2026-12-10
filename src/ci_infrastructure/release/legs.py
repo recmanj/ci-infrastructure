@@ -23,8 +23,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal
 
+from .._errors import CIError
 from .._github_api import EXECUTION_HPC_ATOS, EXECUTION_RUNNER, Execution, ManifestSchemaError
 from ..generate_downstream_ci import Manifest, SchemaError, parse_manifest
+from ..hpc.sites import Site, production_roots, site_named
 from ..manifest import ManifestFile, is_release_kind
 from ..manifest import validate as validate_manifest
 from . import ReleaseError
@@ -48,12 +50,6 @@ CHANNEL_EXECUTION: Final[Mapping[str, Execution]] = {
 
 #: Release builds and their install-test images come from our registry only.
 TRUSTED_REGISTRY: Final = "eccr.ecmwf.int/"
-PRODUCTION_ROOT: Final = "/usr/local/apps"
-#: The absolute trees an installed HPC module's RUNPATH may name, besides its own prefix. ecbuild
-#: sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library a project links from a loaded module
-#: (Qt, a shared Boost, Python) lands in its RUNPATH, and on Atos every non-system module lives
-#: here. Fixed in code, so a leg cannot widen it; a module outside it is refused at install test.
-HPC_RUNPATH_ROOTS: Final = (PRODUCTION_ROOT,)
 
 #: Where HPC modules are installed unless the gate is given another root: a dry-run tree of the
 #: troika user's scratch, never the production module tree. Expanded on the cluster.
@@ -80,7 +76,7 @@ def sanitise_id(s: str) -> str:
 
 
 def check_install_prefix(prefix: object, *, allow_production: bool = False) -> str:
-    """Absolute, normalised, plain components, not ``/``; ``/usr/local/apps`` only with allow-production."""
+    """Absolute, normalised, plain components, not ``/``; a site's production root only with allow-production."""
     if not isinstance(prefix, str) or not prefix.startswith("/"):
         raise ReleaseError(f"install-prefix must be an absolute path, got {prefix!r}")
     p = PurePosixPath(prefix)
@@ -90,16 +86,18 @@ def check_install_prefix(prefix: object, *, allow_production: bool = False) -> s
     bad = [c for c in parts if not _PREFIX_COMPONENT_RE.fullmatch(c)]
     if bad:
         raise ReleaseError(f"install-prefix component(s) {bad} outside [A-Za-z0-9._+-]: {prefix!r}")
-    if not allow_production and (prefix == PRODUCTION_ROOT or prefix.startswith(PRODUCTION_ROOT + "/")):
-        raise ReleaseError(f"install-prefix {prefix!r} is under {PRODUCTION_ROOT}, refused without allow-production")
+    for root in () if allow_production else production_roots():
+        if prefix == root or prefix.startswith(root + "/"):
+            raise ReleaseError(f"install-prefix {prefix!r} is under {root}, refused without allow-production")
     return prefix
 
 
-def check_hpc_root(root: object, *, allow_production: bool = False) -> str:
+def check_hpc_root(root: object, *, allow_production: bool = False, site: Site | None = None) -> str:
     """Where HPC modules go: ``$SCRATCH/...`` (``$HOME``, ``$PERM``, ``$HPCPERM``) or an absolute path.
 
-    Plain components only, never under the CI work tree (``github-ci``, swept nightly), and
-    ``/usr/local/apps`` only with allow-production.
+    Plain components only, never under the CI work tree (``github-ci``, swept nightly), and a
+    production root only with allow-production. On a ``site`` that has no production root in
+    sites.yml an absolute path is refused: what it would overwrite there is unknown.
     """
     m = _HPC_ROOT_RE.fullmatch(root) if isinstance(root, str) else None
     if m is None:
@@ -113,6 +111,11 @@ def check_hpc_root(root: object, *, allow_production: bool = False) -> str:
     if _CI_WORK_COMPONENT in parts:
         raise ReleaseError(f"HPC root {root!r} is in the CI work tree ({_CI_WORK_COMPONENT}), which is swept nightly")
     if m.group("var") is None:
+        if site is not None and site.production_root is None:
+            raise ReleaseError(
+                f"HPC root {root!r} is an absolute path, but site {site.name!r} has no production-root in "
+                "sites.yml: only a root under a cluster variable ($SCRATCH/...) is taken there"
+            )
         check_install_prefix(m.group("path"), allow_production=allow_production)
     return str(root)
 
@@ -297,9 +300,13 @@ def release_context(
         # The version directory and module version: the tag as pushed, as v2 names them (``2.5.0-rc1``,
         # ``2.5.0-RC1``); the project version for a rehearsal, which installs nothing.
         hpc_version = version.tag or version.base
+        try:
+            site = site_named(str(leg["site"]))
+        except CIError as exc:
+            raise ReleaseError(f"release leg of {kind}: {exc}") from exc
         prefix = hpc_prefix(
             leg["install-prefix"],
-            root=check_hpc_root(hpc_root, allow_production=allow_production),
+            root=check_hpc_root(hpc_root, allow_production=allow_production, site=site),
             package=rm.package_name,
             version=hpc_version,
         )
@@ -317,7 +324,9 @@ def release_context(
             },
             "cpack_overrides": "",
             "exclude_script": "",
-            "runpath_roots": list(HPC_RUNPATH_ROOTS),
+            # ecbuild sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library linked from a loaded
+            # module (Qt, a shared Boost, Python) lands in the RUNPATH; the site's modules live here.
+            "runpath_roots": [site.production_root] if site.production_root else [],
         }
     else:
         prefix = str(leg["install-prefix"])
