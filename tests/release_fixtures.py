@@ -40,6 +40,7 @@ arch = "x86_64"
 nexus-target = "rocky-9"
 install-test-image = "eccr.ecmwf.int/docker-hub-proxy/rockylinux/rockylinux:9"
 install-test-command = "/opt/ecmwf/bin/pkg-version"
+install-test-packages = ["epel-release"]
 c-flags = "-fno-fast-math"
 cxx-flags = "-fno-fast-math"
 """

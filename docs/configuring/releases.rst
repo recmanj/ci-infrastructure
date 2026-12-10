@@ -106,6 +106,7 @@ The manifest
    nexus-target = "rocky-9"
    install-test-image = "eccr.ecmwf.int/docker-hub-proxy/rockylinux/rockylinux:9"
    install-test-command = "/opt/ecmwf/bin/eckit-version"
+   install-test-packages = ["epel-release"]   # libaec comes from EPEL
 
    [matrix.release-hpc]
    packages = ["eckit-cd-test-release"]
@@ -147,6 +148,10 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
 
 - ``rpm`` (``execution = "runner"``): ``arch``, ``nexus-target``, an ``install-test-image`` from
   ``eccr.ecmwf.int/``; ``install-prefix`` is absolute (``/usr/local/apps`` only with allow-production).
+  Optionally ``install-test-packages``: what the install test installs from the image's
+  repositories before the package, on its own, e.g. ``["epel-release"]`` where a dependency comes
+  from EPEL. Package names only (letters, digits and ``.+_-``, starting and ending with a letter or
+  digit, no ``.rpm`` or ``.deb``): no option, file or repository URL.
 - ``hpc-module`` (``execution = "hpc-atos"``): ``site`` (a troika site); ``modules``;
   ``install-prefix`` starts with ``{root}/{package}/{version}`` (then plain components, e.g.
   ``/GNU/8.5``), where ``{root}`` is the gate's ``hpc-root`` (default ``$SCRATCH/cd-v3-dry-run``,

@@ -5,8 +5,8 @@
 name: Install-test a release package (CD v3, experimental)
 description: >
   In a clean image of the target distribution (the leg's install-test-image, as the job's
-  container): verify SHA256SUMS, install the rpm with dnf (EPEL enabled on Rocky/RHEL, as v2) or
-  the deb with apt-get, run the leg's smoke command, and check the installed tree: every file
+  container): verify SHA256SUMS, install the leg's install-test-packages (e.g. epel-release) and
+  then the rpm with dnf or the deb with apt-get, run the leg's smoke command, and check the installed tree: every file
   under the prefix, RUNPATHs $ORIGIN-relative or under the prefix, every ELF loading without
   LD_LIBRARY_PATH, no build-machine path in CMake, pkg-config or share/ files. Writes itest-<leg-id>.json with the
   sha256 it tested, and the commit (sha) and job_key of the build-meta.json beside the package;
@@ -29,6 +29,12 @@ inputs:
   leg-id:
     description: 'The leg id (_release.leg_id), naming the receipt.'
     required: true
+  install-test-packages:
+    description: >-
+      Distribution packages installed first (_release.install_test_packages, space-separated),
+      e.g. epel-release where the package's dependencies come from EPEL. Names only.
+    required: false
+    default: ''
   image:
     description: 'The install-test image, as written in the manifest, for the receipt.'
     required: false
@@ -52,6 +58,7 @@ runs:
         FILENAME: ${{ inputs.filename }}
         PREFIX: ${{ inputs.prefix }}
         SMOKE_COMMAND: ${{ inputs.smoke-command }}
+        INSTALL_TEST_PACKAGES: ${{ inputs.install-test-packages }}
         LEG_ID: ${{ inputs.leg-id }}
         IMAGE: ${{ inputs.image }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
@@ -79,6 +86,14 @@ runs:
           *.deb) format=deb ;;
           *) echo "::error::install-test-package installs rpms and debs only: $FILENAME" >&2; exit 1 ;;
         esac
+        # As release/legs.py checks them: a package name, never an option, a file, or apt's name+ / name-.
+        read -r -a preinstall <<<"$INSTALL_TEST_PACKAGES"
+        for name in "${preinstall[@]}"; do
+          if ! [[ $name =~ ^[A-Za-z0-9]([A-Za-z0-9.+_-]*[A-Za-z0-9])?$ ]] || [[ $name == *.rpm || $name == *.deb ]]; then
+            echo "::error::install-test-packages: $name is not a distribution package name" >&2
+            exit 1
+          fi
+        done
         out_dir="$(mkdir -p "$OUTPUT_DIR" && cd "$OUTPUT_DIR" && pwd)"
         cd "$PACKAGE_DIR"
         sha256sum -c SHA256SUMS
@@ -103,19 +118,20 @@ runs:
 
         # OS_RELEASE: for the tests.
         os_release="${OS_RELEASE:-/etc/os-release}"
-        # binutils: readelf, for the RUNPATH check.
+        # The install-test-packages first, in a transaction of their own: one may add a repository
+        # (epel-release) the package's dependencies come from. binutils: readelf, for the RUNPATH check.
         if [ "$format" = rpm ]; then
-          # EPEL, as v2, on Rocky and RHEL, where the package's dependencies may come from it
-          # (libaec); Fedora has none and its own repositories carry them.
-          # shellcheck source=/dev/null
-          os_family="$(. "$os_release" 2>/dev/null && printf '%s %s' "${ID:-}" "${ID_LIKE:-}" || true)"
-          case " $os_family " in
-            *" rhel "*|*" centos "*) dnf -y install epel-release ;;
-          esac
+          if [ "${#preinstall[@]}" -gt 0 ]; then
+            dnf -y install "${preinstall[@]}"
+          fi
           dnf -y install binutils "./$FILENAME"
         else
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
+          if [ "${#preinstall[@]}" -gt 0 ]; then
+            apt-get -y install "${preinstall[@]}"
+            apt-get update
+          fi
           apt-get -y install binutils "./$FILENAME"
         fi
 
@@ -144,6 +160,10 @@ runs:
         receipt="$out_dir/itest-$LEG_ID.json"
         # shellcheck source=/dev/null
         os="$(. "$os_release" 2>/dev/null && printf '%s' "${PRETTY_NAME:-}")"
+        preinstalled=""
+        for name in "${preinstall[@]}"; do
+          preinstalled+="${preinstalled:+, }$(ci_release_json "$name")"
+        done
         {
           printf '{\n  "leg_id": %s,\n' "$(ci_release_json "$LEG_ID")"
           printf '  "filename": %s,\n' "$(ci_release_json "$FILENAME")"
@@ -153,6 +173,7 @@ runs:
           printf '  "result": "passed",\n'
           printf '  "image": %s,\n' "$(ci_release_json "$IMAGE")"
           printf '  "os": %s,\n' "$(ci_release_json "$os")"
+          printf '  "install_test_packages": [%s],\n' "$preinstalled"
           printf '  "smoke_command": %s,\n' "$(ci_release_json "$SMOKE_COMMAND")"
           printf '  "at": %s\n}\n' "$(ci_release_json "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
         } > "$receipt"

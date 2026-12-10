@@ -57,6 +57,9 @@ _FOREIGN_ARCH: Final[Mapping[str, Mapping[str, str]]] = {
     CHANNEL_RPM: {"amd64": "x86_64", "arm64": "aarch64", "ppc64el": "ppc64le", "all": "noarch"},
     CHANNEL_DEB: {"x86_64": "amd64", "aarch64": "arm64", "ppc64le": "ppc64el", "noarch": "all"},
 }
+#: A distribution package an install test installs first: a name, never an option, a file or apt's
+#: ``name+`` / ``name-``.
+_DISTRO_PACKAGE_RE: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.+_-]*[A-Za-z0-9])?$")
 #: Debian policy's package name; CPack would lower-case anything else, so the file would not match.
 _DEB_PACKAGE_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
 
@@ -204,6 +207,10 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
     _require_str(kind, leg, "build-type")
     _require_token(kind, leg, "platform")
     if channel == CHANNEL_HPC_MODULE:
+        if "install-test-packages" in leg:
+            raise ReleaseError(
+                f"[matrix.{kind}] install-test-packages: an HPC install test loads modules, installs nothing"
+            )
         _require_token(kind, leg, "site")
         modules = leg.get("modules", [])
         if not isinstance(modules, list) or not all(
@@ -227,7 +234,21 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
         _require_token(kind, leg, key)
     if (native := _FOREIGN_ARCH[channel].get(leg["arch"])) is not None:
         raise ReleaseError(f"[matrix.{kind}] arch {leg['arch']!r}: the {channel} name of this arch is {native!r}")
+    install_test_packages(kind, leg)
     check_install_prefix(leg.get("install-prefix"), allow_production=allow_production)
+
+
+def install_test_packages(kind: str, leg: Mapping[str, Any]) -> list[str]:
+    """What the install test installs before the package (e.g. ``epel-release``): package names only."""
+    names = leg.get("install-test-packages", [])
+    if not isinstance(names, list) or not all(
+        isinstance(n, str) and _DISTRO_PACKAGE_RE.fullmatch(n) and not n.endswith((".rpm", ".deb")) for n in names
+    ):
+        raise ReleaseError(
+            f"[matrix.{kind}] install-test-packages {names!r}: a list of distribution package names, each "
+            f"{_DISTRO_PACKAGE_RE.pattern} and not a .rpm or .deb file"
+        )
+    return list(names)
 
 
 @dataclass(frozen=True)
@@ -349,6 +370,7 @@ def release_context(
             "sync_tag": site.sync_tag is not None,
             "cpack_overrides": "",
             "exclude_script": "",
+            "install_test_packages": [],
             # ecbuild sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library linked from a loaded
             # module (Qt, a shared Boost, Python) lands in the RUNPATH; the site's modules live here.
             "runpath_roots": [site.production_root] if site.production_root else [],
@@ -385,6 +407,7 @@ def release_context(
             "exclude_script": exclude_script(meta.exclude, install_prefix=prefix),
             # install-test-package checks a package's RUNPATH against its prefix alone.
             "runpath_roots": [],
+            "install_test_packages": install_test_packages(kind, leg),
         }
     ctx["prefix_sh"] = prefix_shell_word(prefix)
     filename = ctx["filename"]

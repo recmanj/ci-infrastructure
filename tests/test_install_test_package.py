@@ -24,7 +24,6 @@ FILENAME = "pkg-2.5.0~rc1-1.x86_64.rpm"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 JOB_KEY = "pkg-2.5.0-rc1-rpm-rocky-9-gxx-11-01234567"
 ROCKY_9 = 'NAME="Rocky Linux"\nID="rocky"\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="Rocky Linux 9.6 (Blue Onyx)"\n'
-FEDORA_43 = 'NAME="Fedora Linux"\nID=fedora\nPRETTY_NAME="Fedora Linux 43 (Container Image)"\n'
 DEB_FILENAME = "pkg_2.5.0~rc1-1_amd64.deb"
 UBUNTU_24 = 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nNAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n'
 
@@ -81,6 +80,7 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
         "IMAGE": "eccr.ecmwf.int/docker-hub-proxy/rockylinux/rockylinux:9",
         "OUTPUT_DIR": str(tmp_path / "itest"),
         "OS_RELEASE": str(os_release),
+        "INSTALL_TEST_PACKAGES": "epel-release",
     }
 
 
@@ -120,40 +120,33 @@ def test_a_clean_package_passes_and_records_its_digest(tmp_path: Path) -> None:
     assert receipt["sha256"] == hashlib.sha256(b"rpm-bytes").hexdigest()
     assert receipt["filename"] == FILENAME
     assert (receipt["sha"], receipt["job_key"]) == (SHA, JOB_KEY)
+    # The leg's install-test-packages first, on their own: epel-release adds the repository.
     assert (tmp_path / "dnf.log").read_text().splitlines() == [
         "dnf -y install epel-release",
         f"dnf -y install binutils ./{FILENAME}",
     ]
+    assert receipt["install_test_packages"] == ["epel-release"]
     assert (tmp_path / "out").read_text() == f"receipt={tmp_path}/itest/itest-rpm-rocky-9-gxx-11.json\n"
 
 
-def test_fedora_installs_without_epel(tmp_path: Path) -> None:
-    env = _setup(tmp_path)
-    (tmp_path / "os-release").write_text(FEDORA_43)
+def test_without_install_test_packages_the_image_decides_nothing(tmp_path: Path) -> None:
+    """No EPEL unless the leg asks for it, on Rocky as anywhere."""
+    env = {**_setup(tmp_path), "INSTALL_TEST_PACKAGES": ""}
     result = _run(env, tmp_path)
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "dnf.log").read_text().splitlines() == [f"dnf -y install binutils ./{FILENAME}"]
     receipt: dict[str, Any] = json.loads((tmp_path / "itest" / "itest-rpm-rocky-9-gxx-11.json").read_text())
-    assert receipt["os"] == "Fedora Linux 43 (Container Image)"
+    assert receipt["install_test_packages"] == []
+    assert receipt["os"] == "Rocky Linux 9.6 (Blue Onyx)"
 
 
-@pytest.mark.parametrize(
-    ("os_release", "epel"),
-    [
-        ('ID="rhel"\nID_LIKE="fedora"\n', True),
-        ('ID="almalinux"\nID_LIKE="rhel centos fedora"\n', True),
-        ('ID="centos"\nID_LIKE="rhel fedora"\n', True),
-        ('ID=opensuse-leap\nID_LIKE="suse opensuse"\n', False),
-    ],
-    ids=["rhel", "almalinux", "centos-stream", "unknown"],
-)
-def test_epel_follows_the_os_family(tmp_path: Path, os_release: str, epel: bool) -> None:
-    env = _setup(tmp_path)
-    (tmp_path / "os-release").write_text(os_release)
+@pytest.mark.parametrize("bad", ["-y", "--setopt=x", "x.rpm", "a.deb", "../x", "a/b", "a;b", "pkg-", "pkg+", "@group"])
+def test_an_install_test_package_that_is_no_name_is_refused(tmp_path: Path, bad: str) -> None:
+    env = {**_setup(tmp_path), "INSTALL_TEST_PACKAGES": f"epel-release {bad}"}
     result = _run(env, tmp_path)
-    assert result.returncode == 0, result.stderr
-    installs = (tmp_path / "dnf.log").read_text().splitlines()
-    assert ("dnf -y install epel-release" in installs) is epel
+    assert result.returncode != 0
+    assert f"install-test-packages: {bad} is not a distribution package name" in result.stderr
+    assert not (tmp_path / "dnf.log").exists()
 
 
 def test_a_digest_mismatch_fails_before_installing(tmp_path: Path) -> None:
@@ -186,7 +179,7 @@ def test_only_rpms_and_debs(tmp_path: Path) -> None:
 
 
 def test_a_clean_deb_passes_installed_with_apt_get(tmp_path: Path) -> None:
-    env = _as_deb(_setup(tmp_path), tmp_path)
+    env = {**_as_deb(_setup(tmp_path), tmp_path), "INSTALL_TEST_PACKAGES": ""}
     result = _run(env, tmp_path)
     assert result.returncode == 0, result.stderr
     # No dnf on a Debian image, and nothing asks a question.
@@ -199,6 +192,21 @@ def test_a_clean_deb_passes_installed_with_apt_get(tmp_path: Path) -> None:
     assert receipt["sha256"] == hashlib.sha256(b"rpm-bytes").hexdigest()
     assert (receipt["sha"], receipt["job_key"]) == (SHA, JOB_KEY)
     assert receipt["os"] == "Ubuntu 24.04.3 LTS"
+
+
+def test_a_debs_install_test_packages_come_first_then_their_sources(tmp_path: Path) -> None:
+    env = {**_as_deb(_setup(tmp_path), tmp_path), "INSTALL_TEST_PACKAGES": "ca-certificates libaec0"}
+    result = _run(env, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert [
+        line.removesuffix(" (DEBIAN_FRONTEND=noninteractive)")
+        for line in (tmp_path / "dnf.log").read_text().splitlines()
+    ] == [
+        "apt-get update",
+        "apt-get -y install ca-certificates libaec0",
+        "apt-get update",
+        f"apt-get -y install binutils ./{DEB_FILENAME}",
+    ]
 
 
 @pytest.mark.parametrize("stray", ["/usr/bin/stray", f"/usr/lib/.build-id/0f/{'a' * 38}"], ids=["bin", "build-id"])

@@ -100,6 +100,30 @@ def test_an_rpm_leg_builds_on_a_runner(tmp_path: Path) -> None:
         legs.expand(legs.load(manifest), ["release-rpm"], _event())
 
 
+def test_install_test_packages_reach_the_release_context(tmp_path: Path) -> None:
+    rm = legs.load(write_release_repo(tmp_path))
+    [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
+    assert leg["_release"]["install_test_packages"] == ["epel-release"]
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG.replace('install-test-packages = ["epel-release"]\n', "")))
+    [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
+    assert leg["_release"]["install_test_packages"] == []
+
+
+@pytest.mark.parametrize(
+    "value", ['"epel-release"', '["-y"]', '["x.rpm"]', '["a b"]', '["../x"]', '["pkg-"]', '["epel-release", 1]']
+)
+def test_install_test_packages_are_package_names_only(tmp_path: Path, value: str) -> None:
+    leg = RPM_LEG.replace('install-test-packages = ["epel-release"]', f"install-test-packages = {value}")
+    rm = legs.load(write_release_repo(tmp_path, leg=leg))
+    with pytest.raises(ReleaseError, match="a list of distribution package names"):
+        legs.expand(rm, ["release-rpm"], _event())
+
+
+def test_an_hpc_leg_takes_no_install_test_packages(tmp_path: Path) -> None:
+    with pytest.raises(ReleaseError, match="an HPC install test loads modules, installs nothing"):
+        _hpc(tmp_path, leg=HPC_LEG + 'install-test-packages = ["epel-release"]\n')
+
+
 def test_an_rpm_leg_has_no_runpath_roots(tmp_path: Path) -> None:
     rm = legs.load(write_release_repo(tmp_path))
     [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
