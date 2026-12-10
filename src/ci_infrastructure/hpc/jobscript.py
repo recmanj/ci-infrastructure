@@ -101,8 +101,8 @@ RELEASE_OVERLAY_MARKER: Final = "# ci-infrastructure: release overlay"
 BASE_TEMPLATE_PREFIX: Final = "ci-infrastructure"
 
 #: The release overlay's blocks a repo recipe may still define in a release: its CMake flags (re-declared
-#: inside the overlay's configure), and how an image without rpmbuild gets it. Every other block an
-#: overlay template defines is release-owned (:func:`release_owned_blocks`).
+#: inside the overlay's configure), and how an image without rpmbuild or dpkg-dev gets it. Every other
+#: block an overlay template defines is release-owned (:func:`release_owned_blocks`).
 RELEASE_RECIPE_BLOCKS: Final = frozenset({"cmake_args", "packaging_tools"})
 
 #: The binary a recipe calls: the leg's `*-compiler-binary`, else the compiler that identifies the

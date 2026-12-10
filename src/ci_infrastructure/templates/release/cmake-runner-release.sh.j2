@@ -3,8 +3,8 @@
    SPDX-License-Identifier: Apache-2.0
 
    cmake-runner.sh.j2 for a release: configure with the CPack overrides of the `release`
-   context, build, test, install into a staging tree, and package with CPack into
-   $CI_INSTALL_PREFIX: the package, SHA256SUMS and build-meta.json.
+   context, build, test, install into a staging tree, and package with CPack (an rpm or a deb)
+   into $CI_INSTALL_PREFIX: the package, SHA256SUMS and build-meta.json.
 
    No compiler cache, no artifact store. Its new blocks (`release_guard`, `packaging_tools`,
    `build_meta`) sit inside blocks the base defines; Jinja drops a block only a child declares. #}
@@ -31,6 +31,13 @@ if ! command -v rpmbuild >/dev/null 2>&1; then
   echo "rpmbuild not in the image; installing rpm-build"
   dnf -y install rpm-build
 fi
+{% elif release.cpack_generator == "DEB" %}
+# CPACK_DEBIAN_PACKAGE_SHLIBDEPS runs dpkg-shlibdeps, from dpkg-dev.
+if ! command -v dpkg-deb >/dev/null 2>&1 || ! command -v dpkg-shlibdeps >/dev/null 2>&1; then
+  echo "dpkg-deb or dpkg-shlibdeps not in the image; installing dpkg-dev"
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get -y install --no-install-recommends dpkg-dev
+fi
 {% endif %}
 {% endblock %}
 {% endblock %}
@@ -40,6 +47,8 @@ fi
 echo "Using: $(command -v cpack) ($(cpack --version | head -1))"
 {% if release.cpack_generator == "RPM" %}
 echo "Using: $(command -v rpmbuild) ($(rpmbuild --version | head -1))"
+{% elif release.cpack_generator == "DEB" %}
+echo "Using: $(command -v dpkg-deb) ($(dpkg-deb --version | head -1))"
 {% endif %}
 echo "Release: {{ release.package_name }} {{ release.pkg_version }} ({{ release.mode }}{{ (" " ~ release.tag) if release.tag else "" }}) -> {{ release.filename }}"
 cat > "$release_overrides" <<'CI_RELEASE_CPACK_OVERRIDES'
@@ -74,6 +83,7 @@ DESTDIR="$build/stage" cmake --install "$build"
 {% endblock %}
 
 {% block publish %}
+{% set package_glob = "*.deb" if release.cpack_generator == "DEB" else "*.rpm" %}
 {% if release.exclude_script %}
 rm -f "$build/ci-release-exclude.done"
 # -D replaces the project's own CPACK_PRE_BUILD_SCRIPTS rather than adding to it: refuse, not drop its hook.
@@ -90,13 +100,13 @@ fi
 {% else %}
 cpack -G {{ release.cpack_generator | sh }} --config "$build/CPackConfig.cmake" -B "$build/_cpack"
 {% endif %}
-_ci_count="$(find "$build/_cpack" -maxdepth 1 -type f -name '*.rpm' | wc -l)"
+_ci_count="$(find "$build/_cpack" -maxdepth 1 -type f -name {{ package_glob | sh }} | wc -l)"
 if [ "$_ci_count" -ne 1 ]; then
   echo "::error::cpack made $_ci_count packages, expected exactly one:" >&2
   ls -l "$build/_cpack" >&2
   exit 1
 fi
-_ci_package="$(find "$build/_cpack" -maxdepth 1 -type f -name '*.rpm')"
+_ci_package="$(find "$build/_cpack" -maxdepth 1 -type f -name {{ package_glob | sh }})"
 if [ "$(basename "$_ci_package")" != {{ release.filename | sh }} ]; then
   echo "::error::cpack named the package $(basename "$_ci_package"), expected" {{ release.filename | sh }} >&2
   exit 1
@@ -113,11 +123,12 @@ CI_RELEASE_BUILD_META
   printf ',\n"sha256": %s' "$(_ci_json "$(cut -d' ' -f1 "$CI_INSTALL_PREFIX/SHA256SUMS")")"
   printf ',\n"image": {"name": %s, "tag": %s, "created": %s}' \
     "$(_ci_json "${CI_IMAGE_NAME:-}")" "$(_ci_json "${CI_IMAGE_TAG:-}")" "$(_ci_json "${CI_IMAGE_CREATED:-}")"
-  printf ',\n"tools": {"c": %s, "cxx": %s, "cmake": %s, "rpmbuild": %s}' \
+{% set packager = "dpkg-deb" if release.cpack_generator == "DEB" else "rpmbuild" %}
+  printf ',\n"tools": {"c": %s, "cxx": %s, "cmake": %s, "{{ packager }}": %s}' \
     "$(_ci_json "$({{ c_compiler_binary | sh }} --version | head -1)")" \
     "$(_ci_json "$({{ cxx_compiler_binary | sh }} --version | head -1)")" \
     "$(_ci_json "$(cmake --version | head -1)")" \
-    "$(_ci_json "$(rpmbuild --version 2>/dev/null | head -1)")"
+    "$(_ci_json "$({{ packager }} --version 2>/dev/null | head -1)")"
   printf ',\n"run": {"url": %s, "attempt": %s}\n}\n' \
     "$(_ci_json "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}")" \
     "$(_ci_json "${GITHUB_RUN_ATTEMPT:-}")"

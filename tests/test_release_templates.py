@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from release_fixtures import HPC_LEG, RECIPE, REPO_ROOT, RPM_LEG, write_release_repo
+from release_fixtures import DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RECIPE, REPO_ROOT, RPM_LEG, write_release_repo
 
 from ci_infrastructure._github_api import Execution
 from ci_infrastructure.hpc import jobscript, orchestrate
@@ -157,10 +157,15 @@ def test_a_ci_leg_renders_byte_identically(lane: str, golden: str) -> None:
 EXCLUDE: Final = 'exclude = ["lib64/pkgconfig/pkg_test_*.pc"]\n'
 
 
-def _release_leg(tmp_path: Path, tag: str = "2.5.0-rc1", release_extra: str = "") -> dict[str, Any]:
-    rm = legs.load(write_release_repo(tmp_path, release_extra=release_extra))
+def _release_leg(
+    tmp_path: Path, tag: str = "2.5.0-rc1", release_extra: str = "", channel: str = "rpm"
+) -> dict[str, Any]:
+    if channel == "deb":
+        manifest = write_release_repo(tmp_path, leg=RPM_LEG + DEB_LEG, release_extra=DEB_RELEASE_EXTRA + release_extra)
+    else:
+        manifest = write_release_repo(tmp_path, release_extra=release_extra)
     event = ReleaseEvent(version=parse_tag(tag), sha=SHA, head_sha=SHA)
-    [leg] = legs.expand(rm, ["release-rpm"], event)["release-rpm"]
+    [leg] = legs.expand(legs.load(manifest), [f"release-{channel}"], event)[f"release-{channel}"]
     return leg
 
 
@@ -197,11 +202,30 @@ def test_release_leg_renders_the_overlay(tmp_path: Path) -> None:
     assert 'ctest --test-dir "$build" --output-on-failure -j "$test_jobs"' in lines
 
 
+@pytest.mark.parametrize("channel", ["rpm", "deb"])
 @pytest.mark.parametrize("release_extra", ["", EXCLUDE], ids=["plain", "exclude"])
-def test_rendered_release_script_is_valid_bash(tmp_path: Path, release_extra: str) -> None:
+def test_rendered_release_script_is_valid_bash(tmp_path: Path, release_extra: str, channel: str) -> None:
+    from ci_infrastructure.render_job import wrap
+
+    leg = _release_leg(tmp_path, release_extra=release_extra, channel=channel)
     script = tmp_path / "job.sh"
-    script.write_text(_render(_release_leg(tmp_path, release_extra=release_extra)))
+    script.write_text(wrap(_render(leg), leg=leg, execution="runner"))
     subprocess.run(["bash", "-n", str(script)], check=True)
+    if shutil.which("shellcheck"):
+        subprocess.run(["shellcheck", str(script)], check=True)
+
+
+def test_deb_leg_renders_the_overlay_with_debian_tools(tmp_path: Path) -> None:
+    out = _render(_release_leg(tmp_path, channel="deb"))
+    lines = out.splitlines()
+    assert jobscript.RELEASE_OVERLAY_MARKER in lines
+    assert 'cpack -G DEB --config "$build/CPackConfig.cmake" -B "$build/_cpack"' in lines
+    assert '_ci_count="$(find "$build/_cpack" -maxdepth 1 -type f -name \'*.deb\' | wc -l)"' in lines
+    assert "  DEBIAN_FRONTEND=noninteractive apt-get -y install --no-install-recommends dpkg-dev" in lines
+    assert 'echo "Using: $(command -v dpkg-deb) ($(dpkg-deb --version | head -1))"' in lines
+    assert 'set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT" CACHE STRING "" FORCE)' in lines
+    assert '  "filename": "pkg_2.5.0~rc1-1_amd64.deb",' in lines
+    assert "rpmbuild" not in out and "dnf" not in out
 
 
 def test_release_exclude_is_rendered_into_the_script(tmp_path: Path) -> None:
@@ -370,9 +394,24 @@ def test_eckit_cd_tests_recipe_passes(tmp_path: Path, lane: str) -> None:
     assert jobscript.RELEASE_OVERLAY_MARKER in out.splitlines()
 
 
-def test_an_rpm_leg_renders_nothing_on_the_hpc_lane(tmp_path: Path) -> None:
+@pytest.mark.skipif(not ECKIT_CD_TEST_RECIPE.is_file(), reason="eckit-cd-test is not checked out beside this repo")
+def test_eckit_cd_tests_recipe_builds_a_deb(tmp_path: Path) -> None:
+    from ci_infrastructure.render_job import wrap
+
+    leg = _release_leg(tmp_path, channel="deb")
+    out = _render(leg, ECKIT_CD_TEST_RECIPE.read_text())
+    assert 'cpack -G DEB --config "$build/CPackConfig.cmake" -B "$build/_cpack"' in out.splitlines()
+    script = tmp_path / "job.sh"
+    script.write_text(wrap(out, leg=leg, execution="runner"))
+    subprocess.run(["bash", "-n", str(script)], check=True)
+    if shutil.which("shellcheck"):
+        subprocess.run(["shellcheck", str(script)], check=True)
+
+
+@pytest.mark.parametrize("channel", ["rpm", "deb"])
+def test_a_package_leg_renders_nothing_on_the_hpc_lane(tmp_path: Path, channel: str) -> None:
     with pytest.raises(jobscript.JobTemplateError, match="renders nothing"):
-        _render(_release_leg(tmp_path), execution="hpc-atos")
+        _render(_release_leg(tmp_path, channel=channel), execution="hpc-atos")
 
 
 def test_an_hpc_leg_renders_nothing_on_a_runner(tmp_path: Path) -> None:
@@ -648,6 +687,9 @@ _STUBS: Final = {
     "gcc-11": 'echo "gcc-11 (stub) 11.5.0"',
     "g++-11": 'echo "g++-11 (stub) 11.5.0"',
     "rpmbuild": 'echo "RPM version 4.16.1.3"',
+    "dpkg-deb": "echo \"Debian 'dpkg-deb' package management program version 1.22.6 (amd64).\"",
+    "dpkg-shlibdeps": "exit 0",
+    "apt-get": 'echo "apt-get $*" >> "$STUB_LOG"',
     "ctest": "exit 0",
     "cmake": textwrap.dedent(
         """\
@@ -685,20 +727,34 @@ _STUBS: Final = {
 }
 
 
-def _run_stubbed(tmp_path: Path, release_extra: str = "", **env: str) -> subprocess.CompletedProcess[str]:
+def _run_stubbed(
+    tmp_path: Path, release_extra: str = "", channel: str = "rpm", without: tuple[str, ...] = (), **env: str
+) -> subprocess.CompletedProcess[str]:
+    """``without``: tools the job finds neither as a stub nor on the host (a PATH of /usr/bin minus them)."""
     from ci_infrastructure.render_job import wrap
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     for name, body in _STUBS.items():
+        if name in without:
+            continue
         stub = bin_dir / name
         stub.write_text("#!/bin/bash\n" + body)
         stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-    leg = _release_leg(tmp_path, release_extra=release_extra)
+    system_path = "/usr/bin:/bin"
+    if without:
+        system = tmp_path / "system-bin"
+        system.mkdir()
+        for tool in Path("/usr/bin").iterdir():
+            if tool.name not in without and not (system / tool.name).exists():
+                (system / tool.name).symlink_to(tool)
+        system_path = str(system)
+    leg = _release_leg(tmp_path, release_extra=release_extra, channel=channel)
     script = tmp_path / "job.sh"
     script.write_text(wrap(_render(leg), leg=leg, execution="runner"))
     run_env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PATH": f"{bin_dir}:{system_path}",
+        "STUB_LOG": str(tmp_path / "stub.log"),
         "CI_SOURCE_DIR": str(tmp_path),
         "CI_BUILD_DIR": str(tmp_path / "build"),
         "CI_INSTALL_PREFIX": str(tmp_path / "out"),
@@ -722,6 +778,44 @@ def test_the_script_packages_exactly_one_rpm_with_its_digest_and_metadata(tmp_pa
     assert meta["sha256"] == (out / "SHA256SUMS").read_text().split()[0]
     assert meta["image"] == {"name": "rocky9", "tag": "abc1234", "created": ""}
     assert meta["tools"]["cmake"] == "cmake version 3.31.0"
+
+
+DEB_FILENAME: Final = "pkg_2.5.0~rc1-1_amd64.deb"
+
+
+def test_the_script_packages_exactly_one_deb_with_its_digest_and_metadata(tmp_path: Path) -> None:
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "stale.deb").write_text("from an earlier attempt")
+    result = _run_stubbed(tmp_path, channel="deb", STUB_RPM_NAME=DEB_FILENAME)
+    assert result.returncode == 0, result.stderr
+    out = tmp_path / "out"
+    assert sorted(p.name for p in out.iterdir()) == ["SHA256SUMS", "build-meta.json", DEB_FILENAME]
+    assert (out / "SHA256SUMS").read_text().endswith(f"  {DEB_FILENAME}\n")
+    meta = json.loads((out / "build-meta.json").read_text())
+    assert meta["release"]["filename"] == DEB_FILENAME
+    assert meta["sha256"] == (out / "SHA256SUMS").read_text().split()[0]
+    assert meta["tools"]["dpkg-deb"].startswith("Debian 'dpkg-deb' package management program version 1.22.6")
+    assert "rpmbuild" not in meta["tools"]
+    # Both tools are there: nothing is installed.
+    assert not (tmp_path / "stub.log").exists()
+
+
+def test_the_deb_script_installs_dpkg_dev_when_shlibdeps_is_missing(tmp_path: Path) -> None:
+    result = _run_stubbed(tmp_path, channel="deb", without=("dpkg-shlibdeps",), STUB_RPM_NAME=DEB_FILENAME)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "stub.log").read_text().splitlines() == [
+        "apt-get update",
+        "apt-get -y install --no-install-recommends dpkg-dev",
+    ]
+
+
+def test_the_deb_script_refuses_an_rpm_or_another_name(tmp_path: Path) -> None:
+    result = _run_stubbed(tmp_path, channel="deb")
+    assert result.returncode != 0
+    assert "cpack made 0 packages, expected exactly one" in result.stderr
+    result = _run_stubbed(tmp_path, channel="deb", STUB_RPM_NAME="pkg_2.5.0-1_amd64.deb")
+    assert result.returncode != 0
+    assert f"expected {DEB_FILENAME}" in result.stderr.replace("'", "")
 
 
 def test_the_script_refuses_a_compiler_cache(tmp_path: Path) -> None:
