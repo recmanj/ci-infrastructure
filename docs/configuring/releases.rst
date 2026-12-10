@@ -247,6 +247,18 @@ The gate
     An HPC leg is not probed by the gate, which cannot reach the cluster: its build job looks at
     the leg's prefix first (below).
 
+Outside a workflow
+~~~~~~~~~~~~~~~~~~
+
+The gate also runs from a shell, for a repository whose CI is not ci-infrastructure's::
+
+   ci-infrastructure-release gate --standalone --kinds release-rpm \
+     --repository ecmwf/<repo> --tag 2.5.0-rc1 --out gate.json
+
+It releases ``HEAD`` of the manifest's clone, which must have no uncommitted changes; without
+``--tag`` it is a rehearsal. Checks 5, 6 and 8 need a workflow run and are skipped, and the
+provenance records ``"standalone": true``. Inside GitHub Actions ``--standalone`` is refused.
+
 Rehearsing from a branch
 ~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -545,6 +546,74 @@ def test_cli_reads_the_github_environment(root: Path, monkeypatch: pytest.Monkey
     assert "::error::CD kill switch is on: frozen" in result.output
     # Taken out of the environment: no subprocess (gh) inherits it.
     assert "NEXUS_AUTH" not in os.environ
+
+
+# --- standalone ---------------------------------------------------------------------------------------------
+
+
+def test_a_standalone_gate_skips_what_only_a_run_can_answer(root: Path) -> None:
+    (root / ".github" / "workflows" / "cd-v3.yml").unlink()
+    api = Api(ci_runs=[[]])
+    result = _gate(root, api=api, standalone=True, workflow_ref="", run_id="")
+    assert not [c for c in api.calls if "/actions/" in c]
+    assert result.source_deps[0]["sha"] == ECBUILD_SHA
+    assert result.provenance["standalone"] is True
+    assert result.provenance["ci_run"] is None
+    assert result.provenance["run_url"] is None
+
+
+def test_a_standalone_gate_still_checks_the_version(root: Path) -> None:
+    with pytest.raises(ReleaseError, match="2.5.1"):
+        _gate(root, standalone=True, ref="refs/tags/2.5.1-rc1")
+
+
+def _git(root: Path, *args: str) -> str:
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": os.environ["PATH"]}
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.org"]
+    return subprocess.run(
+        ["git", "-C", str(root), *ident, *args], check=True, capture_output=True, text=True, env=env
+    ).stdout.strip()
+
+
+def test_standalone_event_is_head_of_a_clean_clone(root: Path) -> None:
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "x")
+    head = _git(root, "rev-parse", "HEAD")
+    assert gate.standalone_event(root, "2.5.0-rc1") == ("refs/tags/2.5.0-rc1", head)
+    assert gate.standalone_event(root, None) == ("refs/heads/cd-rehearsal/standalone", head)
+    (root / "VERSION").write_text("9.9.9\n")
+    with pytest.raises(ReleaseError, match="uncommitted changes"):
+        gate.standalone_event(root, None)
+
+
+def test_cli_refuses_standalone_in_a_workflow_run(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    result = CliRunner().invoke(
+        gate.main,
+        [
+            "--manifest",
+            str(root / ".ci" / "manifest.toml"),
+            "--kinds",
+            "release-rpm",
+            "--standalone",
+            "--repository",
+            REPO,
+            "--out",
+            str(root / "gate.json"),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "refused in a workflow run" in result.output
+
+
+def test_cli_refuses_standalone_options_without_the_flag(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    result = CliRunner().invoke(
+        gate.main, ["--manifest", str(root / ".ci" / "manifest.toml"), "--kinds", "release-rpm", "--tag", "2.5.0-rc1"]
+    )
+    assert result.exit_code == 1
+    assert "go with --standalone" in result.output
 
 
 def test_workflow_path_from_the_ref() -> None:

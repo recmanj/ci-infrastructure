@@ -29,6 +29,10 @@ Checks, in order; the first that fails refuses the release:
     An HPC module leg is not probed here (the gate cannot reach the cluster): its build job looks
     at the leg's prefix first and skips the build when this release is installed there already.
 
+A standalone gate (``--standalone``, outside a workflow run) builds the commit checked out in a
+clean clone and skips checks 5, 6 and 8, which only a workflow run can answer; its provenance
+says so. It is refused inside GitHub Actions.
+
 The hpc-module legs install under ``hpc_root`` (default ``$SCRATCH/cd-v3-dry-run``, expanded on
 the cluster), never ``/usr/local/apps`` without allow-production.
 """
@@ -39,6 +43,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -50,7 +55,7 @@ import click
 from .. import check_cd_workflow
 from .._github_api import IN_PROGRESS_STATUSES, JSON, gh_api_rest, write_outputs
 from . import ReleaseError, legs, nexus
-from .detect import ReleaseEvent, classify
+from .detect import REHEARSAL_BRANCH_PREFIX, ReleaseEvent, classify
 from .version import MODE_REHEARSAL, MODE_RELEASE, check_tag_matches_version, read_project_version
 
 CI_WORKFLOW: Final = "ci.yml"
@@ -84,6 +89,8 @@ class GateInputs:
     kill_switch_reason: str = ""
     allow_refs: Sequence[str] = ()
     hpc_root: str = legs.DEFAULT_HPC_ROOT
+    #: Outside a workflow run: no CI run, earlier runs or workflow file to check.
+    standalone: bool = False
     #: ``user:token`` for the Nexus probe; never in an output or the provenance.
     nexus_auth: str = field(default="", repr=False)
 
@@ -297,23 +304,33 @@ def run_gate(
     # 4
     if event.version.tag is not None:
         check_tag_matches_version(event.version, project_version)
-    # 5
-    ci_run = wait_for_ci(
-        api,
-        inp.repository,
-        event,
-        wait_seconds=inp.ci_wait_seconds,
-        poll_seconds=inp.poll_seconds,
-        sleep=sleep,
-        clock=clock,
-    )
-    # 6
-    check_tag_not_moved(api, inp, event)
+    ci_run: dict[str, Any] = {}
+    if inp.standalone:
+        print("::warning::standalone gate: CI on this commit, earlier runs of the tag and the workflow are not checked")
+    else:
+        # 5
+        ci_run = wait_for_ci(
+            api,
+            inp.repository,
+            event,
+            wait_seconds=inp.ci_wait_seconds,
+            poll_seconds=inp.poll_seconds,
+            sleep=sleep,
+            clock=clock,
+        )
+        # 6
+        check_tag_not_moved(api, inp, event)
     # 7
     deps = [{**d, "sha": resolve_release_ref(api, d["repo"], d["ref"])} for d in legs.source_deps(rm)]
     # 8
-    workflow_file = inp.repo_root / _workflow_path(inp.workflow_ref, inp.repository)
-    if problems := check_cd_workflow.check(workflow_file, allow_refs=inp.allow_refs):
+    problems = (
+        []
+        if inp.standalone
+        else check_cd_workflow.check(
+            inp.repo_root / _workflow_path(inp.workflow_ref, inp.repository), allow_refs=inp.allow_refs
+        )
+    )
+    if problems:
         raise ReleaseError("the release workflow breaks the rules check-cd-workflow enforces:\n" + "\n".join(problems))
     # 9
     expanded = legs.expand(rm, inp.kinds, event, allow_production=inp.allow_production, hpc_root=inp.hpc_root)
@@ -328,7 +345,8 @@ def run_gate(
                     kind_legs[i] = {**leg, "_release": {**ctx, "state": legs.STATE_ALREADY_PUBLISHED}}
     provenance = {
         "repository": inp.repository,
-        "run_url": f"{inp.server_url}/{inp.repository}/actions/runs/{inp.run_id}",
+        "run_url": None if inp.standalone else f"{inp.server_url}/{inp.repository}/actions/runs/{inp.run_id}",
+        "standalone": inp.standalone,
         "workflow_ref": inp.workflow_ref,
         "action_ref": inp.action_ref,
         "mode": event.mode,
@@ -338,7 +356,9 @@ def run_gate(
         "sha": event.sha,
         "head_sha": event.head_sha,
         "pr_number": event.pr_number,
-        "ci_run": {"id": ci_run.get("id"), "url": ci_run.get("html_url"), "event": ci_run.get("event")},
+        "ci_run": None
+        if inp.standalone
+        else {"id": ci_run.get("id"), "url": ci_run.get("html_url"), "event": ci_run.get("event")},
         "source_deps": deps,
         "containers": sorted(
             {
@@ -360,6 +380,29 @@ def run_gate(
     return GateResult(event=event, legs=expanded, source_deps=deps, provenance=provenance)
 
 
+def standalone_event(repo_root: Path, tag: str | None) -> tuple[str, str]:
+    """The ref and commit a standalone gate releases: HEAD of a clean clone, as a tag or a rehearsal."""
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise ReleaseError(f"git {' '.join(args)} failed in {repo_root}: {done.stderr.strip()}")
+        return done.stdout.strip()
+
+    if dirty := git("status", "--porcelain"):
+        raise ReleaseError(f"{repo_root} has uncommitted changes; a release builds a commit:\n{dirty}")
+    sha = git("rev-parse", "HEAD")
+    ref = f"refs/tags/{tag}" if tag else f"refs/heads/{REHEARSAL_BRANCH_PREFIX}standalone"
+    return ref, sha
+
+
+def _write_json(result: GateResult, out: Path) -> None:
+    decoded = {
+        k: json.loads(v) if k in ("json", "source-deps", "provenance") else v for k, v in result.outputs().items()
+    }
+    out.write_text(json.dumps(decoded, indent=2) + "\n")
+
+
 @click.command("gate")
 @click.option("--manifest", type=click.Path(path_type=Path), default=Path(".ci/manifest.toml"), show_default=True)
 @click.option("--kinds", required=True, help="Comma-separated release kinds, e.g. release-rpm.")
@@ -374,6 +417,12 @@ def run_gate(
     show_default=True,
     help="Where the hpc-module legs install ({root} of their install-prefix); expanded on the cluster.",
 )
+@click.option("--standalone", is_flag=True, help="Outside a workflow run: release HEAD of the manifest's clone.")
+@click.option("--tag", default=None, help="With --standalone: the release tag; without it, a rehearsal.")
+@click.option("--repository", default=None, help="With --standalone: owner/name, for the provenance.")
+@click.option(
+    "--out", type=click.Path(path_type=Path), default=None, help="With --standalone: write the outputs here as JSON."
+)
 def main(
     manifest: Path,
     kinds: str,
@@ -383,6 +432,10 @@ def main(
     poll_seconds: int,
     allow_refs: tuple[str, ...],
     hpc_root: str,
+    standalone: bool,
+    tag: str | None,
+    repository: str | None,
+    out: Path | None,
 ) -> None:
     """Run the release gate for this workflow run (GITHUB_* env); write its outputs.
 
@@ -394,14 +447,25 @@ def main(
     payload = json.loads(Path(event_path).read_text()) if event_path else {}
     urls = nexus.parse_urls(nexus_read_urls, what="--nexus-read-urls")
     repo_root = manifest.resolve().parents[1]
+    if standalone:
+        if env.get("GITHUB_ACTIONS") == "true":
+            raise ReleaseError("--standalone is refused in a workflow run: the gate checks the run there")
+        if not repository or out is None:
+            raise ReleaseError("--standalone needs --repository and --out")
+        event_name, (ref, sha) = "push", standalone_event(repo_root, tag)
+    elif tag or repository or out:
+        raise ReleaseError("--tag, --repository and --out go with --standalone")
+    else:
+        event_name, ref, sha = env.get("GITHUB_EVENT_NAME", ""), env.get("GITHUB_REF", ""), env.get("GITHUB_SHA", "")
+        repository = env.get("GITHUB_REPOSITORY", "")
     inp = GateInputs(
         repo_root=repo_root,
         manifest=manifest,
         kinds=[k.strip() for k in kinds.split(",") if k.strip()],
-        repository=env.get("GITHUB_REPOSITORY", ""),
-        event_name=env.get("GITHUB_EVENT_NAME", ""),
-        ref=env.get("GITHUB_REF", ""),
-        sha=env.get("GITHUB_SHA", ""),
+        repository=repository,
+        event_name=event_name,
+        ref=ref,
+        sha=sha,
         payload=payload,
         workflow_ref=env.get("GITHUB_WORKFLOW_REF", ""),
         run_id=env.get("GITHUB_RUN_ID", ""),
@@ -415,8 +479,12 @@ def main(
         kill_switch_reason=env.get("CD_KILL_SWITCH_REASON", ""),
         allow_refs=allow_refs,
         hpc_root=hpc_root,
+        standalone=standalone,
         nexus_auth=nexus_auth,
     )
     token = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")
     result = run_gate(inp, api=lambda path: gh_api_rest(path, token))
-    write_outputs(result.outputs())
+    if out is not None:
+        _write_json(result, out)
+    else:
+        write_outputs(result.outputs())
