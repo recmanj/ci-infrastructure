@@ -113,7 +113,7 @@ runs:
 
         failed=0
         echo "--- files of the package are under $PREFIX"
-        rpm -qlp "./$FILENAME" | ci_release_check_paths "$PREFIX" || failed=1
+        rpm -qlp "./$FILENAME" | ci_release_check_paths "$PREFIX" rpm || failed=1
         echo "--- RUNPATHs"
         ci_release_check_runpath "$PREFIX" "$PREFIX" || failed=1
         echo "--- every ELF loads without LD_LIBRARY_PATH"

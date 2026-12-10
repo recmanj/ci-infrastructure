@@ -1209,7 +1209,7 @@ def test_paths_check_build_id_links(tmp_path: Path) -> None:
     def run(*paths: str) -> subprocess.CompletedProcess[str]:
         listing = " ".join(paths)
         return _checks(
-            f"export CI_RELEASE_TEST_ROOT={root}; printf '%s\\n' {listing} | ci_release_check_paths /opt/ecmwf",
+            f"export CI_RELEASE_TEST_ROOT={root}; printf '%s\\n' {listing} | ci_release_check_paths /opt/ecmwf rpm",
             tmp_path,
         )
 
@@ -1228,6 +1228,30 @@ def test_paths_check_build_id_links(tmp_path: Path) -> None:
         result = run(path)
         assert result.returncode == 1
         assert f"{path} is not an installed directory" in result.stderr
+
+
+@pytest.mark.parametrize("format_", ["", "deb"])
+def test_paths_check_allows_build_id_links_for_an_rpm_only(tmp_path: Path, format_: str) -> None:
+    """The same installed link that passes for an rpm is a stray file in any other package."""
+    root = tmp_path / "root"
+    (root / "opt/ecmwf/lib").mkdir(parents=True)
+    (root / "opt/ecmwf/lib/libx.so").write_text("x")
+    (root / "usr/lib/.build-id/0f").mkdir(parents=True)
+    link = f"/usr/lib/.build-id/0f/{'a' * 38}"
+    (root / link.lstrip("/")).symlink_to("../../../../opt/ecmwf/lib/libx.so")
+    listing = f"/opt /opt/ecmwf /opt/ecmwf/lib/libx.so /usr/lib/.build-id /usr/lib/.build-id/0f {link}"
+
+    def run(fmt: str) -> subprocess.CompletedProcess[str]:
+        return _checks(
+            f"export CI_RELEASE_TEST_ROOT={root}; printf '%s\\n' {listing} | ci_release_check_paths /opt/ecmwf {fmt}",
+            tmp_path,
+        )
+
+    assert run("rpm").returncode == 0
+    result = run(format_)
+    assert result.returncode == 1
+    for path in ("/usr/lib/.build-id", "/usr/lib/.build-id/0f", link):
+        assert f"{path} is outside /opt/ecmwf" in result.stderr
 
 
 def test_json_helper(tmp_path: Path) -> None:
