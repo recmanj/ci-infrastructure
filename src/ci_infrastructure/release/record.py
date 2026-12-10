@@ -57,7 +57,7 @@ def _build_meta(artifacts: Path, key: str) -> dict[str, Any] | None:
 
 
 def _itest(artifacts: Path, key: str, lid: str) -> dict[str, Any] | None:
-    """``itest-<key>/itest-<lid>.json`` (rpm: its own job), else in ``release-<key>`` (HPC: the build job's)."""
+    """``itest-<key>/itest-<lid>.json`` (rpm, deb: its own job), else in ``release-<key>`` (HPC: the build job's)."""
     name = f"itest-{lid}.json"
     found = _find(artifacts, f"itest-{key}", name)
     if found is None and (artifacts / f"release-{key}").is_dir():

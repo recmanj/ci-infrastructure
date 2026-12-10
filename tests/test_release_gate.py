@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -16,8 +17,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from click.testing import CliRunner
-from release_fixtures import DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RPM_LEG, SAMPLE_WORKFLOW, write_release_repo
+from release_fixtures import (
+    DEB_INCLUDE,
+    DEB_LEG,
+    DEB_RELEASE_EXTRA,
+    HPC_LEG,
+    RPM_LEG,
+    SAMPLE_WORKFLOW,
+    write_release_repo,
+)
 
 from ci_infrastructure.release import ReleaseError, gate, nexus
 
@@ -208,6 +218,24 @@ def test_the_gate_probes_a_deb_where_the_apt_repository_serves_it(
     assert heads == [
         "HEAD https://nexus-test.ecmwf.int/repository/private-ubuntu-noble-stable/pool/p/pkg/pkg_2.5.0~rc1-1_amd64.deb"
     ]
+
+
+def test_the_samples_package_kind_releases_rpm_and_deb_legs_together(tmp_path: Path) -> None:
+    """One kind, release-packages, feeds build-package, itest-package and publish-nexus for both."""
+    jobs = yaml.safe_load(SAMPLE_WORKFLOW.read_text())["jobs"]
+    [gate_step] = [step for step in jobs["gate"]["steps"] if step.get("id") == "gate"]
+    [upload] = [step for step in jobs["publish-nexus"]["steps"] if "upload-nexus" in step.get("uses", "")]
+    targets = set(re.findall(r'"([a-z0-9.-]+)": "\$\{\{', gate_step["with"]["nexus-read-urls"]))
+    assert targets == set(re.findall(r'"([a-z0-9.-]+)": "\$\{\{', upload["with"]["urls"])) == {"rocky-9", "debian-12"}
+    for job in ("build-package", "itest-package", "publish-nexus"):
+        assert jobs[job]["strategy"]["matrix"] == "${{ fromJSON(needs.gate.outputs.json)['release-packages'] }}"
+    deb = DEB_INCLUDE.format(kind="release-packages").replace('"ubuntu-24.04"', '"debian-12"')
+    manifest = write_release_repo(tmp_path, leg=RPM_LEG + deb + HPC_LEG, release_extra=DEB_RELEASE_EXTRA)
+    manifest.write_text(manifest.read_text().replace("release-rpm", "release-packages"))
+    result = _gate(tmp_path, kinds=gate_step["with"]["kinds"].split(","))
+    ctxs = [leg["_release"] for leg in result.legs["release-packages"]]
+    assert [(c["channel"], c["nexus_target"]) for c in ctxs] == [("rpm", "rocky-9"), ("deb", "debian-12")]
+    assert {c["nexus_target"] for c in ctxs} <= targets
 
 
 def test_hpc_legs_install_under_the_hpc_root_and_are_not_probed(tmp_path: Path) -> None:

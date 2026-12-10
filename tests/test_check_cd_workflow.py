@@ -88,17 +88,17 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ("cancel in progress", _set("concurrency.cancel-in-progress", True), "I3: `cancel-in-progress: false`"),
     ("secrets inherit", _set("jobs.gate.secrets", "inherit"), "I4: job 'gate': no `secrets: inherit`"),
     ("workflow env", _set("env", {"X": "1"}), "I4: no workflow-level `env`"),
-    ("sccache", _set("jobs.build-rpm.env", {"SCCACHE_BUCKET": "${{ secrets.SCCACHE_BUCKET }}"}), "I4: no CI cache"),
+    ("sccache", _set("jobs.build-package.env", {"SCCACHE_BUCKET": "${{ secrets.SCCACHE_BUCKET }}"}), "I4: no CI cache"),
     ("s3", _set("jobs.gate.env", {"A": "${{ secrets.ARTIFACT_S3_BUCKET }}"}), "I4: no CI cache"),
     (
         "secret in a build job",
-        _set("jobs.build-rpm.env", {"T": "${{ secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN }}"}),
-        "I5: job 'build-rpm' names secrets ['NEXUS_TEST_REPO_UPLOAD_TOKEN'] but is not a publish job",
+        _set("jobs.build-package.env", {"T": "${{ secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN }}"}),
+        "I5: job 'build-package' names secrets ['NEXUS_TEST_REPO_UPLOAD_TOKEN'] but is not a publish job",
     ),
     (
         "URL secret in a build job",
-        _set("jobs.build-rpm.env", {"U": "${{ secrets.NEXUS_TEST_REPO_URL_ROCKY_9 }}"}),
-        "I5: job 'build-rpm' names secrets ['NEXUS_TEST_REPO_URL_ROCKY_9']",
+        _set("jobs.build-package.env", {"U": "${{ secrets.NEXUS_TEST_REPO_URL_ROCKY_9 }}"}),
+        "I5: job 'build-package' names secrets ['NEXUS_TEST_REPO_URL_ROCKY_9']",
     ),
     (
         "credential secret in the gate job",
@@ -128,8 +128,8 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "the probe's NEXUS_AUTH in a build job",
-        _set("jobs.build-rpm.env", {"NEXUS_AUTH": "${{ secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN }}"}),
-        "I5: job 'build-rpm' names secrets ['NEXUS_TEST_REPO_UPLOAD_TOKEN'] but is not a publish job",
+        _set("jobs.build-package.env", {"NEXUS_AUTH": "${{ secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN }}"}),
+        "I5: job 'build-package' names secrets ['NEXUS_TEST_REPO_UPLOAD_TOKEN'] but is not a publish job",
     ),
     ("run step in the gate job", _add_run_step("gate", "true"), "I11: release gate job 'gate' has a `run:` step"),
     (
@@ -187,13 +187,13 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "toJSON(secrets) in a build job",
-        _set("jobs.build-rpm.env", {"X": "${{ toJSON(secrets) }}"}),
-        "I5: job 'build-rpm' reads `secrets` without a literal name",
+        _set("jobs.build-package.env", {"X": "${{ toJSON(secrets) }}"}),
+        "I5: job 'build-package' reads `secrets` without a literal name",
     ),
     (
         "dynamic secret name in a build job",
-        _set("jobs.build-rpm.env", {"X": "${{ secrets[inputs.name] }}"}),
-        "I5: job 'build-rpm' reads `secrets` without a literal name",
+        _set("jobs.build-package.env", {"X": "${{ secrets[inputs.name] }}"}),
+        "I5: job 'build-package' reads `secrets` without a literal name",
     ),
     ("run in publish job", _add_run_step("publish-nexus", "echo hi"), "I6: publish job 'publish-nexus' has a `run:`"),
     (
@@ -270,13 +270,13 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "publish from a build job",
-        lambda d: _steps(d, "build-rpm").append(dict(_upload_step(d))),
-        "I6: publish job 'build-rpm' uses 'actions/checkout",
+        lambda d: _steps(d, "build-package").append(dict(_upload_step(d))),
+        "I6: publish job 'build-package' uses 'actions/checkout",
     ),
     (
         "publish job misses a build job",
-        _set("jobs.publish-nexus.needs", ["ci-approval", "gate", "build-rpm", "build-hpc"]),
-        "I7: publish job 'publish-nexus' must need every build and test job; missing ['itest-rpm']",
+        _set("jobs.publish-nexus.needs", ["ci-approval", "gate", "build-package", "build-hpc"]),
+        "I7: publish job 'publish-nexus' must need every build and test job; missing ['itest-package']",
     ),
     (
         "plain if on a publish job",
@@ -305,18 +305,18 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "transitive approval",
-        _set("jobs.itest-rpm.needs", ["gate", "build-rpm"]),
-        "I10: job 'itest-rpm' must list 'ci-approval' in `needs:` directly",
+        _set("jobs.itest-package.needs", ["gate", "build-package"]),
+        "I10: job 'itest-package' must list 'ci-approval' in `needs:` directly",
     ),
     (
         "transitive gate",
-        _set("jobs.record.needs", ["ci-approval", "build-rpm", "itest-rpm", "publish-nexus"]),
+        _set("jobs.record.needs", ["ci-approval", "build-package", "itest-package", "publish-nexus"]),
         "I10: job 'record' must list 'gate' in `needs:` directly",
     ),
     (
         "no overwrite",
-        lambda d: _steps(d, "build-rpm")[3]["with"].pop("overwrite"),
-        "job 'build-rpm': actions/upload-artifact must set `overwrite: true`",
+        lambda d: _steps(d, "build-package")[3]["with"].pop("overwrite"),
+        "job 'build-package': actions/upload-artifact must set `overwrite: true`",
     ),
     # The HPC jobs: build-hpc builds; promote-hpc and sync-tag-hpc are publish jobs by their actions.
     (
@@ -336,7 +336,7 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "promote before the HPC build",
-        _set("jobs.promote-hpc.needs", ["ci-approval", "gate", "build-rpm", "itest-rpm"]),
+        _set("jobs.promote-hpc.needs", ["ci-approval", "gate", "build-package", "itest-package"]),
         "I7: publish job 'promote-hpc' must need every build and test job; missing ['build-hpc']",
     ),
     (
@@ -378,7 +378,7 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "sync-tag without a direct gate need",
-        _set("jobs.sync-tag-hpc.needs", ["ci-approval", "build-rpm", "itest-rpm", "build-hpc", "promote-hpc"]),
+        _set("jobs.sync-tag-hpc.needs", ["ci-approval", "build-package", "itest-package", "build-hpc", "promote-hpc"]),
         "I10: job 'sync-tag-hpc' must list 'gate' in `needs:` directly",
     ),
 ]
@@ -474,7 +474,7 @@ def test_the_gate_probe_authenticates_with_the_upload_token_only_in_its_step_env
 
 def test_no_build_or_test_job_sees_the_upload_token() -> None:
     doc = _sample()
-    for job in ("build-rpm", "itest-rpm", "record"):
+    for job in ("build-package", "itest-package", "record"):
         assert "NEXUS_TEST_REPO_UPLOAD_TOKEN" not in yaml.safe_dump(doc["jobs"][job])
 
 
@@ -487,15 +487,15 @@ def test_a_publish_job_needs_no_environment() -> None:
 def test_an_environment_is_ignored() -> None:
     doc = _sample()
     doc["jobs"]["publish-nexus"]["environment"] = "anything"
-    doc["jobs"]["itest-rpm"]["environment"] = "anything"
+    doc["jobs"]["itest-package"]["environment"] = "anything"
     assert _problems(doc) == []
 
 
 def test_a_job_with_an_environment_is_no_publish_job() -> None:
     doc = _sample()
-    doc["jobs"]["build-rpm"]["environment"] = "release"
-    doc["jobs"]["build-rpm"]["env"] = {"T": "${{ secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN }}"}
-    assert any("I5: job 'build-rpm' names secrets" in p for p in _problems(doc))
+    doc["jobs"]["build-package"]["environment"] = "release"
+    doc["jobs"]["build-package"]["env"] = {"T": "${{ secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN }}"}
+    assert any("I5: job 'build-package' names secrets" in p for p in _problems(doc))
 
 
 def test_the_nexus_url_secret_may_be_read_by_the_gate() -> None:
@@ -508,8 +508,8 @@ def test_the_nexus_url_secret_may_be_read_by_the_gate() -> None:
 
 def test_the_url_exception_is_for_the_release_gate_action_not_the_job_name() -> None:
     doc = _sample()
-    _steps(doc, "itest-rpm")[0]["with"]["name"] = "${{ secrets.NEXUS_TEST_REPO_URL_ROCKY_9 }}"
-    assert any("I5: job 'itest-rpm' names secrets ['NEXUS_TEST_REPO_URL_ROCKY_9']" in p for p in _problems(doc))
+    _steps(doc, "itest-package")[0]["with"]["name"] = "${{ secrets.NEXUS_TEST_REPO_URL_ROCKY_9 }}"
+    assert any("I5: job 'itest-package' names secrets ['NEXUS_TEST_REPO_URL_ROCKY_9']" in p for p in _problems(doc))
 
 
 def test_a_static_publish_name_may_say_matrix() -> None:

@@ -7,11 +7,10 @@ Releases (CD v3, experimental)
 
 .. warning::
 
-   Experimental, on the ``feature/cd-v3`` branch only. It publishes **prereleases**: rpms to
-   **test Nexus**, and HPC modules into a **dry-run root** (``$SCRATCH/cd-v3-dry-run``; under
-   ``/usr/local/apps`` only with allow-production, see below) whose module sync and tag are
-   only printed. deb, conda and PyPI come
-   later. v2 (``ecmwf/reusable-workflows``) stays the production publisher.
+   Experimental, on the ``feature/cd-v3`` branch only. It publishes **prereleases**: rpms and
+   debs to **test Nexus**, and HPC modules into a **dry-run root** (``$SCRATCH/cd-v3-dry-run``;
+   under ``/usr/local/apps`` only with allow-production, see below) whose module sync and tag
+   are only printed. conda and PyPI come later. v2 (``ecmwf/reusable-workflows``) stays the production publisher.
 
 A release is built from the commit CI passed on, by the same job-script recipe CI runs, into
 a package that is install-tested in a clean image and then published, at most once, by a job
@@ -21,19 +20,21 @@ The pieces
 ----------
 
 ``.github/workflows/cd-v3.yml``
-   Copied from ``samples/cd/cd.yml``: ``ci-approval`` → ``gate`` → ``build-rpm`` → ``itest-rpm``
-   and ``build-hpc`` → the publish jobs ``publish-nexus`` and ``promote-hpc`` → ``sync-tag-hpc``
+   Copied from ``samples/cd/cd.yml``: ``ci-approval`` → ``gate`` → ``build-package`` →
+   ``itest-package`` and ``build-hpc`` → the publish jobs ``publish-nexus`` and ``promote-hpc`` → ``sync-tag-hpc``
    (a publish job too) → ``record``.
 ``[release]`` and ``release-ref`` in the manifest
    What the package is called and what the release builds against.
-``[matrix.release-<channel>]``
+``[matrix.release-<name>]``
    The release legs: a kind named ``release-…``, ``publishes = false``, no ``triggers``, its
-   ``packages`` listing what it builds.
+   ``packages`` listing what it builds. The channel is per leg: the sample's
+   ``release-packages`` holds the rpm and deb legs, which share its jobs, as they differ only in
+   what the leg's ``_release`` says.
 The release overlay
    ``templates/release/``: for a leg the gate gives a ``_release`` context, a recipe that
    extends ``ci-infrastructure/cmake-all-lanes.sh.j2`` gets the release build instead of the
-   CI one: ``cmake-runner-release.sh.j2`` (an rpm, on a runner) or ``cmake-atos-release.sh.j2``
-   (an HPC module, in a SLURM job), each extending the CI template of its lane, which stays
+   CI one: ``cmake-runner-release.sh.j2`` (an rpm or a deb, on a runner) or
+   ``cmake-atos-release.sh.j2`` (an HPC module, in a SLURM job), each extending the CI template of its lane, which stays
    unchanged. A recipe must extend that template: one that extends ``cmake-runner.sh.j2`` or
    ``cmake-atos.sh.j2`` directly is refused for a release leg, as it would build as CI does.
 
@@ -49,8 +50,8 @@ The release overlay
    file under a ``ci-infrastructure/`` directory is the repo's, and a template named by a computed
    expression is refused, as it cannot be checked. A release
    recipe may define ``cmake_args`` (its CMake flags, kept inside the overlay's ``configure``),
-   ``packaging_tools`` (how an image without ``rpmbuild`` gets it) and the CI blocks the overlay
-   leaves alone (e.g. ``set_environment``, ``header``, ``sbatch``, ``build``, ``test``). A CI
+   ``packaging_tools`` (how an image without ``rpmbuild`` or ``dpkg-dev`` gets it) and the CI
+   blocks the overlay leaves alone (e.g. ``set_environment``, ``header``, ``sbatch``, ``build``, ``test``). A CI
    leg of the same recipe is not checked.
 
 The manifest
@@ -87,11 +88,11 @@ The manifest
    [packages.eckit-cd-test-release]   # what the release kind builds: no deps of its own
    compiler-inputs = ["cxx-compiler"]
 
-   [matrix.release-rpm]
+   [matrix.release-packages]
    packages = ["eckit-cd-test-release"]
    publishes = false
 
-   [[matrix.release-rpm.include]]
+   [[matrix.release-packages.include]]
    job-script = "./.ci/build.sh.j2"
    channel = "rpm"
    platform = "rocky-9"
@@ -107,6 +108,22 @@ The manifest
    install-test-image = "eccr.ecmwf.int/docker-hub-proxy/rockylinux/rockylinux:9"
    install-test-command = "/opt/ecmwf/bin/eckit-version"
    install-test-packages = ["epel-release"]   # libaec comes from EPEL
+
+   [[matrix.release-packages.include]]
+   job-script = "./.ci/build.sh.j2"
+   channel = "deb"
+   platform = "debian-12"
+   cxx-compiler = "g++-12"
+   c-compiler = "gcc-12"
+   container = "eccr.ecmwf.int/public-ci-images/debian12-gcc12-gfortran12:latest"
+   runs-on = "arc-runner-very-large"
+   build-type = "Release"
+   options = "release"
+   install-prefix = "/opt/ecmwf"
+   arch = "amd64"                     # Debian's name
+   nexus-target = "debian-12"
+   install-test-image = "eccr.ecmwf.int/docker-hub-proxy/library/debian:12"
+   install-test-command = "/opt/ecmwf/bin/eckit-version"
 
    [matrix.release-hpc]
    packages = ["eckit-cd-test-release"]
@@ -152,6 +169,12 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
   repositories before the package, on its own, e.g. ``["epel-release"]`` where a dependency comes
   from EPEL. Package names only (letters, digits and ``.+_-``, starting and ending with a letter or
   digit, no ``.rpm`` or ``.deb``): no option, file or repository URL.
+- ``deb`` (``execution = "runner"``): as ``rpm``, in Debian's names: ``arch = "amd64"`` (an rpm
+  leg's ``x86_64`` is refused here, and ``amd64`` on an rpm leg), a package name of
+  ``[a-z0-9.+-]``, and ``[release] maintainer`` (the Maintainer field). The build installs
+  ``dpkg-dev`` (``dpkg-shlibdeps``) when the image lacks it; the install test installs with
+  ``apt-get`` and lists the package with ``dpkg-deb``. rpmbuild's ``/usr/lib/.build-id`` links
+  pass the install test's file check in an rpm only.
 - ``hpc-module`` (``execution = "hpc-atos"``): ``site`` (a troika site); ``modules``;
   ``install-prefix`` starts with ``{root}/{package}/{version}`` (then plain components, e.g.
   ``/GNU/8.5``), where ``{root}`` is the gate's ``hpc-root`` (default ``$SCRATCH/cd-v3-dry-run``,
@@ -160,15 +183,15 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
   ``install-test-command`` is relative to the prefix (``bin/...``).
 
 Images are ``:latest``: ``build-meta.json`` records ``CI_IMAGE_NAME`` and ``CI_IMAGE_TAG`` of each
-rpm build, as the registry keeps only the two newest versions of a pinned tag.
+package build, as the registry keeps only the two newest versions of a pinned tag.
 
 ``[release] exclude`` lists globs, relative to the leg's ``install-prefix``, of installed files to
 leave out of the package: for a file the project installs by mistake, such as a test-only
 ``.pc`` that points into the build tree. The patterns are rendered into the build script as a
 CMake script that CPack runs on its staging tree before it packages
 (``cpack -D CPACK_PRE_BUILD_SCRIPTS=...``, CMake 3.19 or newer; the script fails if CPack did not
-run it). The rpm, and so the install test, never hold the file; the build log names each removed
-path. The syntax is CMake ``file(GLOB)``: ``*``, ``?`` and ``[...]``, each within one path
+run it). The package, and so the install test, never hold the file; the build log names each
+removed path. The syntax is CMake ``file(GLOB)``: ``*``, ``?`` and ``[...]``, each within one path
 component (``**`` is refused). A pattern is relative, with no ``.`` or ``..`` component, and uses
 only ``A-Z a-z 0-9 . _ + @ = , ~ - /`` besides. All patterns are expanded before anything is
 removed, and one that matches nothing fails the build, so a stale exclusion cannot linger: drop it
@@ -190,7 +213,7 @@ tag's ``X.Y.Z`` must be the ``VERSION`` file (whitespace stripped), or the CMake
 
    * - mode
      - starts from
-     - rpm Version-Release
+     - rpm and deb version
      - published
    * - rehearsal
      - a same-repo pull request labelled ``approved-for-cd``, or a push to a
@@ -209,8 +232,9 @@ tag's ``X.Y.Z`` must be the ``VERSION`` file (whitespace stripped), or the CMake
 The HPC module of a prerelease is ``<root>/<package>/2.5.0-rc1/...``, synced but never tagged;
 a release would be ``<root>/<package>/2.5.0/...``, tagged ``new``. A rehearsal installs nothing.
 
-The rc rpm is ``X.Y.Z~rcN-1``, which sorts before ``X.Y.Z-1``: a deliberate change from v2, which
-published an rc under the plain VERSION (``2.5.0-1``), so the rc and the release collided.
+The rc rpm or deb is ``X.Y.Z~rcN-1``, which sorts before ``X.Y.Z-1`` in rpm and dpkg alike: a
+deliberate change from v2, which published an rc under the plain VERSION (``2.5.0-1``), so the rc
+and the release collided.
 
 The gate
 --------
@@ -240,7 +264,8 @@ The gate
 8. The workflow file at the commit passes ``check-cd-workflow`` (below).
 9. The release legs, each with its ``_release`` context. Legs on HPC sites that sync-tag could not
    finish are refused, in a rehearsal too (see ``sync-tag-hpc`` below).
-10. For a publishing run, each rpm already on Nexus (a ``HEAD`` of its URL) is marked
+10. For a publishing run, each rpm or deb already on Nexus (a ``HEAD`` of the URL Nexus serves it
+    at, see `Credentials and the threat model`_) is marked
     ``already-published``. It stays in the matrix, its build and install test are skipped, and
     the publish job records what Nexus holds. The probe authenticates with the Nexus credential
     from the release-gate step's ``env: NEXUS_AUTH`` (``NEXUS_TEST_REPO_UPLOAD_TOKEN``): the test
@@ -258,13 +283,14 @@ Outside a workflow
 
 The gate also runs from a shell, for a repository whose CI is not ci-infrastructure's::
 
-   ci-infrastructure-release gate --standalone --kinds release-rpm \
+   ci-infrastructure-release gate --standalone --kinds release-packages \
      --repository ecmwf/<repo> --tag 2.5.0-rc1 --out gate.json \
-     --nexus-read-urls '{"rocky-9": "https://<nexus>/repository/<name>"}'
+     --nexus-read-urls '{"rocky-9": "https://<nexus>/repository/<name>",
+                         "debian-12": "https://<nexus>/repository/<name>"}'
 
 It releases ``HEAD`` of the manifest's clone, which must have no uncommitted changes; without
 ``--tag`` it is a rehearsal. A tagged run probes Nexus as in a workflow, so it names the
-repository URL of every rpm leg's ``nexus-target``. Checks 5, 6 and 8 need a workflow run and are skipped, and the
+repository URL of every rpm or deb leg's ``nexus-target``. Checks 5, 6 and 8 need a workflow run and are skipped, and the
 provenance records ``"standalone": true``. Inside GitHub Actions ``--standalone`` is refused.
 
 Rehearsing from a branch
@@ -405,8 +431,12 @@ Credentials and the threat model
   auth, removes it from its environment before calling ``gh``, and never writes it to an output
   or the provenance.
 - No GitHub environment and no repo variable is needed: the workflow uses the org secrets v2
-  already uses. The upload credential is ``NEXUS_TEST_REPO_UPLOAD_TOKEN`` (``user:token``), the
-  repository URL ``NEXUS_TEST_REPO_URL_ROCKY_9`` (the URL v2 PUTs ``<url>/<file>`` to). An org
+  already uses. The upload credential is ``NEXUS_TEST_REPO_UPLOAD_TOKEN`` (``user:token``); each
+  ``nexus-target`` has its repository URL: ``NEXUS_TEST_REPO_URL_ROCKY_9``, the yum
+  repository an rpm is PUT to as ``<url>/<file>`` and served from, and
+  ``NEXUS_TEST_REPO_URL_DEBIAN_12``, the apt repository a deb is POSTed to as the request body
+  (as v2 does) and served from at ``<url>/pool/<initial>/<package>/<file>`` (``pool/e/eckit/``);
+  the probe, the check after the upload and the receipt use that URL. An org
   secret is readable by any job that names it, so the check hook allows a non-CI secret only in
   a publish job; in the gate's job also a ``NEXUS_TEST_REPO_URL_*`` URL, and
   ``NEXUS_TEST_REPO_UPLOAD_TOKEN`` only as the release-gate step's ``env: NEXUS_AUTH``, which the
@@ -420,8 +450,8 @@ Credentials and the threat model
   never overwrites: the same bytes are a no-op, other bytes fail.
 - The test Nexus repository is expected to have **redeploy disabled** (deployment policy
   "Disable redeploy"): that server-side setting is what makes a published file immutable.
-  ``upload-nexus``'s GET-then-PUT check only complements it; two uploads racing between the GET
-  and the PUT are caught by the server, not the client.
+  ``upload-nexus``'s GET-then-upload check only complements it; two uploads racing between the
+  GET and the upload are caught by the server, not the client.
 - The release build refuses ``SCCACHE_BUCKET`` and compiler launchers, and the workflow names no
   CI cache or artifact-store secret: a release is built from source alone.
 - **Known gap: ci-infrastructure cannot be pinned by SHA yet.** Every action nests
@@ -488,8 +518,8 @@ as that text (run ``40902451849`` of eckit-cd-test). Any expression on ``matrix`
 ``format()`` included, so ``check-cd-workflow`` refuses one in a publish job's name. A static
 name gets every matrix value of the leg appended
 (``publish-nexus (./.ci/build.sh.j2, rpm, rocky-9, g++-11, ...)``): long, but right whether the
-job runs or is skipped. ``build-rpm`` and ``itest-rpm`` name the leg (``build-rpm
-(${{ matrix._release.leg_id }})``); they are skipped only when there is no rpm leg, and then
+job runs or is skipped. ``build-package`` and ``itest-package`` name the leg (``build-package
+(${{ matrix._release.leg_id }})``); they are skipped only when there is no rpm or deb leg, and then
 show the expression. A short name for both cases would need a matrix of only the leg id, which
 is not done.
 
@@ -500,7 +530,7 @@ Re-runs and resume
    :header-rows: 1
 
    * - situation
-     - rpm (Nexus)
+     - rpm, deb (Nexus)
      - HPC module
    * - Re-run failed jobs (same artifacts)
      - the same bytes are on Nexus: no-op
@@ -536,7 +566,7 @@ Locally
 .. code-block:: console
 
    $ ci-infrastructure-render --list
-   $ ci-infrastructure-render --leg 'release-rpm (rocky-9, g++-11, release)' \
+   $ ci-infrastructure-render --leg 'release-packages (rocky-9, g++-11, release)' \
        --release prerelease --tag 2.5.0-rc1 -o release.sh
 
 renders the build script exactly as the gate hands it to ``run-job-script``: the CPack cache

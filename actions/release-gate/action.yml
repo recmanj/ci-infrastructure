@@ -17,7 +17,7 @@ description: >
 
 inputs:
   kinds:
-    description: 'Comma-separated release kinds of the manifest, e.g. release-rpm.'
+    description: 'Comma-separated release kinds of the manifest, e.g. release-packages,release-hpc.'
     required: true
   manifest:
     description: 'The manifest, relative to the workspace.'
