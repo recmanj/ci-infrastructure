@@ -22,6 +22,7 @@ from test_hpc_release_archive import LocalConn, hpc_leg
 
 from ci_infrastructure._errors import CIError
 from ci_infrastructure.hpc import promote, release_tree, transfer
+from ci_infrastructure.release import legs
 
 
 @pytest.fixture(autouse=True)
@@ -301,22 +302,44 @@ def test_a_symlink_into_the_production_tree_is_refused(
     assert list(production.iterdir()) == []
 
 
-def test_allow_production_promotes_into_the_production_tree(
-    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+def test_a_symlink_made_while_promote_waits_for_its_lock_is_refused(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix = "/usr/local/apps/pkg/2.5.0-rc1/GNU/8.5"
-    setup["leg"]["_release"] = {**setup["ctx"], "prefix": prefix}
+    production = tmp_path / "apps"
+    production.mkdir()
+    monkeypatch.setattr(promote, "production_roots", lambda: (str(production),))
+    build_dir(setup["build"], setup["ctx"])
+    real, calls, locked = promote.check_no_production_alias, [], []
+
+    def check_then_swap(conn: Any, prefix: str) -> None:
+        locked.append((setup["locks"] / "promote" / "pkg").is_dir())
+        real(conn, prefix)
+        calls.append(prefix)
+        if len(calls) == 1:  # after the check before the lock, before the one under it
+            setup["prefix"].parents[2].mkdir(parents=True)
+            setup["prefix"].parents[1].symlink_to(production, target_is_directory=True)
+
+    monkeypatch.setattr(promote, "check_no_production_alias", check_then_swap)
+    with pytest.raises(CIError, match="under the production root"):
+        _promote(setup)
+    assert len(calls) == 1 and list(production.iterdir()) == []
+    assert locked == [False, True]
+
+
+def test_allow_production_promotes_into_the_production_tree(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    production = tmp_path / "apps"
+    for module in (promote, legs):
+        monkeypatch.setattr(module, "production_roots", lambda: (str(production),))
+    prefix = production / "pkg" / "2.5.0-rc1" / "GNU" / "8.5"
+    setup["leg"]["_release"] = {**setup["ctx"], "prefix": str(prefix)}
     build_dir(setup["build"], setup["leg"]["_release"])
-    seen: list[str] = []
-
-    def fake_promote(conn: Any, **kw: Any) -> dict[str, Any]:
-        # Never this machine's /usr/local/apps: only where promote would go.
-        seen.append(kw["prefix"])
-        return promote.receipt(kw["ctx"], prefix=kw["prefix"], sha256=kw["build"].sha256, action="promoted")
-
-    monkeypatch.setattr(promote, "promote", fake_promote)
-    _promote(setup, allow_production=True)
-    assert seen == [prefix]
+    with pytest.raises(CIError, match="refused without allow-production"):
+        _promote(setup)
+    assert not production.exists()
+    assert _promote(setup, allow_production=True)["action"] == "promoted"
+    assert (prefix / "bin" / "pkg-version").is_file()
 
 
 def test_the_default_lock_root_is_in_home(

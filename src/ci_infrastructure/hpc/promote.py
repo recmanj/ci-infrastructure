@@ -182,6 +182,7 @@ def promote(
     stale_minutes: int = DEFAULT_LOCK_STALE_MINUTES,
     poll: int = transfer.SHIP_LOCK_POLL_SECONDS,
     heartbeat: float = transfer.LOCK_HEARTBEAT_SECONDS,
+    allow_production: bool = False,
 ) -> dict[str, Any]:
     """Promote ``build`` to ``prefix`` (both resolved on the cluster); the receipt."""
     check_kill_switch(conn, lock_root)
@@ -199,6 +200,9 @@ def promote(
     ):
         # Again under the lock: the switch may have been set while we waited.
         check_kill_switch(conn, lock_root)
+        # And so may a directory above the prefix have become a link into a production root.
+        if not allow_production:
+            check_no_production_alias(conn, prefix)
         existing = release_tree.read_release_json(conn, prefix)
         if existing is not None:
             return _settle(existing, ctx, build, prefix)
@@ -373,6 +377,7 @@ def run_promote(
         lock_root=root,
         run_id=run_id_from_env(e),
         run=run,
+        allow_production=allow_production,
         timeout=timeout,
         stale_minutes=stale_minutes,
         poll=poll,
