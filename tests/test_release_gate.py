@@ -562,9 +562,18 @@ def test_a_standalone_gate_skips_what_only_a_run_can_answer(root: Path) -> None:
     assert result.provenance["run_url"] is None
 
 
+@pytest.mark.parametrize(
+    ("workflow_ref", "run_id"), [(f"{REPO}/.github/workflows/cd-v3.yml@refs/tags/2.5.0-rc1", ""), ("", "42")]
+)
+def test_a_gate_in_a_workflow_run_is_never_standalone(root: Path, workflow_ref: str, run_id: str) -> None:
+    """For a caller of run_gate: with a run to check, nothing skips the checks of it."""
+    with pytest.raises(ReleaseError, match="a standalone gate has no workflow run"):
+        _gate(root, standalone=True, workflow_ref=workflow_ref, run_id=run_id)
+
+
 def test_a_standalone_gate_still_checks_the_version(root: Path) -> None:
     with pytest.raises(ReleaseError, match="2.5.1"):
-        _gate(root, standalone=True, ref="refs/tags/2.5.1-rc1")
+        _gate(root, standalone=True, workflow_ref="", run_id="", ref="refs/tags/2.5.1-rc1")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -605,6 +614,22 @@ def test_cli_refuses_standalone_in_a_workflow_run(root: Path, monkeypatch: pytes
     )
     assert result.exit_code == 1
     assert "refused in a workflow run" in result.output
+
+
+@pytest.mark.parametrize(("name", "value"), [("GITHUB_RUN_ID", "42"), ("GITHUB_WORKFLOW_REF", WORKFLOW_REF)])
+def test_cli_refuses_standalone_beside_a_run_it_could_check(
+    root: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    for var in ("GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_WORKFLOW_REF", "GITHUB_EVENT_PATH"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(name, value)
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "x")
+    args = ["--manifest", str(root / ".ci" / "manifest.toml"), "--kinds", "release-rpm", "--standalone"]
+    result = CliRunner().invoke(gate.main, [*args, "--repository", REPO, "--out", str(root.parent / "gate.json")])
+    assert result.exit_code == 1
+    assert "a standalone gate has no workflow run" in result.output
 
 
 def test_cli_refuses_standalone_options_without_the_flag(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

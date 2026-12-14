@@ -275,6 +275,8 @@ def run_gate(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> GateResult:
+    if inp.standalone and (inp.workflow_ref or inp.run_id):
+        raise ReleaseError("a standalone gate has no workflow run: inside one, the gate checks the run")
     # 1
     if inp.kill_switch.strip().lower() == KILL_SWITCH_ON:
         raise ReleaseError(f"CD kill switch is on: {inp.kill_switch_reason or '(no reason given)'}")
