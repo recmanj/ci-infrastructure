@@ -120,6 +120,31 @@ def test_a_cluster_site_without_a_step_cannot_skip_a_release_that_needs_one(tmp_
     assert not (tmp_path / "locks").exists()
 
 
+@pytest.mark.parametrize(
+    ("built_on", "match"),
+    [
+        (["ag-batch"], r"built on ag-batch \(cluster ag\), but cluster site 'ac-batch' is on ac"),
+        (["ac-batch", "ag-batch"], r"built on ag-batch \(cluster ag\)"),
+        (["ab-batch"], r"built on ab-batch \(cluster ab\), but cluster site 'ac-batch' is on ac"),
+    ],
+)
+def test_a_release_is_synced_only_from_the_cluster_it_was_built_on(
+    tmp_path: Path, built_on: list[str], match: str
+) -> None:
+    """Naming another cluster site must not plan a sync of a module built on ag, or on another cluster."""
+    legs = [{**hpc_leg(tmp_path), "site": site} for site in built_on]
+    _promoted(legs[0])
+    with pytest.raises(CIError, match=match):
+        _run(tmp_path, _gate_json(*legs), cluster_site="ac-batch")
+    assert not (tmp_path / "locks").exists()
+
+
+def test_a_release_built_on_the_named_cluster_or_on_any_is_planned(tmp_path: Path) -> None:
+    for site in ("ac-batch", "hpc-batch"):
+        plan = sync_tag.plan_of(_gate_json({**hpc_leg(tmp_path / site), "site": site}), "release-hpc", "ac-batch")
+        assert plan is not None and plan.source == "ac"
+
+
 def test_a_leg_without_a_site_is_refused(tmp_path: Path) -> None:
     leg = {**hpc_leg(tmp_path), "site": ""}
     with pytest.raises(CIError, match="names no site"):

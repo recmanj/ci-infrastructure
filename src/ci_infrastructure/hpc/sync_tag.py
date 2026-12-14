@@ -139,6 +139,14 @@ def plan_of(legs_json: str, kind: str, cluster_site: str, sites: Mapping[str, Si
             f"sync-tag: cluster site {cluster_site!r} has no sync or tag step, but the release was built on "
             f"{', '.join(need)}, which has one: name a cluster site that does"
         )
+    # The module is on the cluster it was built on: never synced from another, and never from ag.
+    for name in need:
+        cluster = site_named(name, sites).cluster
+        if cluster is not None and cluster != plan.source:
+            raise CIError(
+                f"sync-tag: the release was built on {name} (cluster {cluster}), but cluster site "
+                f"{cluster_site!r} is on {plan.source}: a module is synced from the cluster it is on"
+            )
     return plan
 
 
@@ -214,9 +222,8 @@ def sync_tag(
         print("sync-tag: no HPC module in this release; nothing to do")
         return []
     plan = plan_for(cluster_site, sites)
-    if plan is None:
-        print(f"sync-tag: site {cluster_site!r} has no sync or tag step; nothing to do")
-        return []
+    if plan is None:  # run_sync_tag decides that from the release's own site, before this
+        raise CIError(f"sync-tag: cluster site {cluster_site!r} has no sync or tag step")
     promote.check_kill_switch(conn, lock_root)
     planned: list[str] = []
     with transfer.remote_lock(
