@@ -57,6 +57,11 @@ _FOREIGN_ARCH: Final[Mapping[str, Mapping[str, str]]] = {
     CHANNEL_RPM: {"amd64": "x86_64", "arm64": "aarch64", "ppc64el": "ppc64le", "all": "noarch"},
     CHANNEL_DEB: {"x86_64": "amd64", "aarch64": "arm64", "ppc64le": "ppc64el", "noarch": "all"},
 }
+#: The architectures a package leg may name, as its format names them.
+_ARCHES: Final[Mapping[str, frozenset[str]]] = {
+    CHANNEL_RPM: frozenset({"x86_64", "aarch64", "ppc64le", "s390x", "riscv64", "i686", "noarch"}),
+    CHANNEL_DEB: frozenset({"amd64", "arm64", "ppc64el", "s390x", "riscv64", "i386", "armhf", "all"}),
+}
 #: A distribution package an install test installs first: a name, never an option, a file or apt's
 #: ``name+`` / ``name-``.
 _DISTRO_PACKAGE_RE: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.+_-]*[A-Za-z0-9])?$")
@@ -248,6 +253,11 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
         _require_token(kind, leg, key)
     if (native := _FOREIGN_ARCH[channel].get(leg["arch"])) is not None:
         raise ReleaseError(f"[matrix.{kind}] arch {leg['arch']!r}: the {channel} name of this arch is {native!r}")
+    if leg["arch"] not in _ARCHES[channel]:
+        raise ReleaseError(
+            f"[matrix.{kind}] arch {leg['arch']!r} is not a {channel} architecture "
+            f"({', '.join(sorted(_ARCHES[channel]))})"
+        )
     install_test_packages(kind, leg)
     install_test_apt_sources(kind, leg)
     check_install_prefix(leg.get("install-prefix"), allow_production=allow_production)

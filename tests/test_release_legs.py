@@ -82,6 +82,7 @@ def test_package_name_comes_from_release_table(tmp_path: Path) -> None:
         (('install-prefix = "/opt/ecmwf"', 'install-prefix = "//opt/ecmwf"'), "normalised"),
         (('arch = "x86_64"', 'arch = "x86 64"'), "arch"),
         (('arch = "x86_64"', 'arch = "amd64"'), "the rpm name of this arch is 'x86_64'"),
+        (('arch = "x86_64"', 'arch = "i386"'), "'i386' is not a rpm architecture"),
         (('job-script = "./.ci/build.sh.j2"', 'job-script = "./.ci/build.sh"'), ".j2 recipe"),
     ],
 )
@@ -261,6 +262,7 @@ def test_one_kind_may_hold_rpm_and_deb_legs(tmp_path: Path) -> None:
     [
         (('arch = "amd64"', 'arch = "x86_64"'), DEB_RELEASE_EXTRA, "the deb name of this arch is 'amd64'"),
         (('arch = "amd64"', 'arch = "aarch64"'), DEB_RELEASE_EXTRA, "the deb name of this arch is 'arm64'"),
+        (('arch = "amd64"', 'arch = "i686"'), DEB_RELEASE_EXTRA, "'i686' is not a deb architecture"),
         (('nexus-target = "ubuntu-24.04"\n', ""), DEB_RELEASE_EXTRA, "needs 'nexus-target'"),
         (("eccr.ecmwf.int/docker-hub-proxy", "docker.io"), DEB_RELEASE_EXTRA, "install-test-image"),
         (
