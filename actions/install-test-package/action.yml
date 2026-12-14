@@ -182,13 +182,22 @@ runs:
         fi
 
         failed=0
+        # The package's own files, which the checks below keep to: under /usr the tree holds the
+        # distribution's too.
+        files="$(mktemp)"
+        if [ "$format" = rpm ]; then
+          rpm -qlp "./$FILENAME" > "$files"
+        else
+          # The data archive names ./opt/x/ where rpm -qlp says /opt/x. Literal names: tar would
+          # escape a non-ASCII one, and the file would not be found.
+          dpkg-deb --fsys-tarfile "./$FILENAME" | tar --quoting-style=literal -tf - | sed -e 's|^\./|/|' -e 's|/$||' > "$files"
+        fi
+        export CI_RELEASE_FILE_LIST="$files"
         echo "--- files of the package are under $PREFIX"
         if [ "$format" = rpm ]; then
-          rpm -qlp "./$FILENAME" | ci_release_check_paths "$PREFIX" rpm || failed=1
+          ci_release_check_paths "$PREFIX" rpm < "$files" || failed=1
         else
-          # The data archive names ./opt/x/ where rpm -qlp says /opt/x.
-          dpkg-deb --fsys-tarfile "./$FILENAME" | tar -tf - | sed -e 's|^\./|/|' -e 's|/$||' \
-            | ci_release_check_paths "$PREFIX" || failed=1
+          ci_release_check_paths "$PREFIX" < "$files" || failed=1
         fi
         echo "--- RUNPATHs"
         ci_release_check_runpath "$PREFIX" "$PREFIX" || failed=1

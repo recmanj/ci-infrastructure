@@ -180,6 +180,38 @@ def test_findings_fail_without_a_receipt(tmp_path: Path) -> None:
     assert not list((tmp_path / "itest").glob("*.json"))
 
 
+def test_a_distribution_file_beside_the_package_is_not_judged(tmp_path: Path) -> None:
+    """With a prefix of /usr the tree is the distribution's too: only the package's files are checked."""
+    env = _setup(tmp_path)
+    other = Path(env["PREFIX"]) / "share" / "other" / "run.sh"
+    other.parent.mkdir(parents=True)
+    other.write_text("BUILD=/tmp/build\n")
+    result = _run(env, tmp_path)
+    assert result.returncode == 0, result.stderr
+    # The same file as one of the package's is a finding.
+    env["STUB_RPM_FILES"] += f" {other.parent} {other}"
+    result = _run(env, tmp_path)
+    assert result.returncode != 0 and "build paths leaked" in result.stderr and str(other) in result.stderr
+
+
+def test_a_debs_file_with_a_name_tar_would_escape_is_checked(tmp_path: Path) -> None:
+    """`tar -t` prints Gräf as Gr\\303\\244f unless told not to: the file would be listed and never found."""
+    env = _setup(tmp_path)
+    odd = Path(env["PREFIX"]) / "lib" / "cmake" / "Gräf.cmake"
+    odd.write_text('set(X "/__w/pkg/build")\n')
+    env = {**_as_deb(env, tmp_path, str(odd)), "INSTALL_TEST_PACKAGES": ""}
+    result = _run(env, tmp_path)
+    assert result.returncode != 0 and "build paths leaked" in result.stderr and "Gräf.cmake" in result.stderr
+
+
+def test_a_listed_file_that_is_not_installed_is_named(tmp_path: Path) -> None:
+    env = _setup(tmp_path)
+    env["STUB_RPM_FILES"] += f" {env['PREFIX']}/share/doc/pkg/README"
+    result = _run(env, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "share/doc/pkg/README is listed by the package but is not installed" in result.stderr
+
+
 def test_only_rpms_and_debs(tmp_path: Path) -> None:
     env = _setup(tmp_path)
     env["FILENAME"] = "pkg.tar.gz"

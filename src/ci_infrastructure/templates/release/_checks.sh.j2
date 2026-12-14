@@ -59,6 +59,24 @@ ci_release_add_canonical() {
   done
 }
 
+# ci_release_files ROOT: the regular files the checks below look at, NUL-separated: those under ROOT,
+# or, where $CI_RELEASE_FILE_LIST names a file, the ones it lists (a path a line, as `rpm -qlp`
+# prints them). A package installed under /usr is then not judged by the distribution's files.
+ci_release_files() {
+  local f
+  if [ -n "${CI_RELEASE_FILE_LIST:-}" ]; then
+    while IFS= read -r f; do
+      if [ -f "$f" ] && [ ! -L "$f" ]; then
+        printf '%s\0' "$f"
+      elif [ ! -e "$f" ] && [ ! -L "$f" ]; then
+        echo "ci-release: warning: $f is listed by the package but is not installed; not checked" >&2
+      fi
+    done < "$CI_RELEASE_FILE_LIST"
+  else
+    find "$1" -type f -print0
+  fi
+}
+
 # ci_release_check_runpath ROOT ALLOWED_PREFIX... [-- DENIED_PREFIX...]
 # Every RUNPATH/RPATH entry of every ELF file under ROOT is $ORIGIN-relative, or an absolute path
 # under an allowed prefix with no `.`, `..` or empty component (`/opt/ecmwf/../../usr/lib64` escapes
@@ -109,7 +127,7 @@ ci_release_check_runpath() {
         bad=1
       fi
     done < <(readelf -d "$f" 2>/dev/null | sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]$/\2/p' | tr ':' '\n')
-  done < <(find "$root" -type f -print0)
+  done < <(ci_release_files "$root")
   return "$bad"
 }
 
@@ -148,7 +166,7 @@ ci_release_check_ldd() {
         fi
       done
     done < <(printf '%s\n' "$out" | sed -n -e 's/^.* => \(\/.*\) (0x[0-9a-f]*)$/\1/p' -e 's/^[[:space:]]*\(\/.*\) (0x[0-9a-f]*)$/\1/p')
-  done < <(find "$root" -type f -print0)
+  done < <(ci_release_files "$root")
   return "$bad"
 }
 
@@ -166,7 +184,7 @@ ci_release_check_leaks() {
       if [ "$q" != "$p" ]; then args+=(-e "$q"); fi
     fi
   done
-  hits="$(find "$root" -type f \( -name '*.cmake' -o -name '*.pc' -o -path '*/share/*' \) -print0 \
+  hits="$(ci_release_files "$root" | grep -z -a -E '\.(cmake|pc)$|/share/' \
     | xargs -0 -r grep -I -n -F "${args[@]}" || true)"
   if [ -n "$hits" ]; then
     echo "ci-release: build paths leaked into the install tree:" >&2
