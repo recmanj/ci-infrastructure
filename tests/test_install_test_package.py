@@ -278,6 +278,28 @@ def test_an_apt_source_off_debians_hosts_or_unsigned_is_refused(tmp_path: Path, 
     assert not (tmp_path / "dnf.log").exists()
 
 
+@pytest.mark.parametrize(
+    ("packages", "sources", "message"),
+    [
+        ("libaec0\nca-certificates", "", "are one line each"),
+        ("", APT_SOURCES[0] + "\n" + APT_SOURCES[1], "are one line each"),
+        ("", APT_SOURCES[0] + ",", "has an empty entry"),
+        ("", "," + APT_SOURCES[0], "not an apt source"),
+    ],
+)
+def test_an_input_bash_would_read_in_part_is_refused(tmp_path: Path, packages: str, sources: str, message: str) -> None:
+    """Python refuses these in a manifest; a workflow that calls the action itself gets the same answer."""
+    env = {
+        **_as_deb(_setup(tmp_path), tmp_path),
+        "INSTALL_TEST_PACKAGES": packages,
+        "INSTALL_TEST_APT_SOURCES": sources,
+        "APT_ETC": str(_apt_etc(tmp_path)),
+    }
+    result = _run(env, tmp_path)
+    assert result.returncode != 0 and message in result.stderr
+    assert not (tmp_path / "dnf.log").exists()
+
+
 def test_an_rpm_takes_no_apt_sources(tmp_path: Path) -> None:
     env = {**_setup(tmp_path), "INSTALL_TEST_APT_SOURCES": APT_SOURCES[0]}
     result = _run(env, tmp_path)

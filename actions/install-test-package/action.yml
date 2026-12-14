@@ -94,6 +94,13 @@ runs:
           *.deb) format=deb ;;
           *) echo "::error::install-test-package installs rpms and debs only: $FILENAME" >&2; exit 1 ;;
         esac
+        # `read` takes one line: a second would be dropped unchecked, and so not installed.
+        case "$INSTALL_TEST_PACKAGES$INSTALL_TEST_APT_SOURCES" in
+          *$'\n'*)
+            echo "::error::install-test-packages and install-test-apt-sources are one line each" >&2
+            exit 1
+            ;;
+        esac
         # As release/legs.py checks them: a package name, never an option, a file, or apt's name+ / name-.
         read -r -a preinstall <<<"$INSTALL_TEST_PACKAGES"
         for name in "${preinstall[@]}"; do
@@ -106,6 +113,11 @@ runs:
         apt_sources=()
         if [ -n "$INSTALL_TEST_APT_SOURCES" ]; then
           IFS=, read -r -a apt_sources <<<"$INSTALL_TEST_APT_SOURCES"
+          # `read` drops an empty last entry: what was split is what was given.
+          if [ "$(IFS=,; printf '%s' "${apt_sources[*]}")" != "$INSTALL_TEST_APT_SOURCES" ]; then
+            echo "::error::install-test-apt-sources has an empty entry" >&2
+            exit 1
+          fi
         fi
         apt_source_re='^deb( \[check-valid-until=no\])? https?://(deb|snapshot|archive|security)\.debian\.org(/[A-Za-z0-9][A-Za-z0-9._-]*)+ [a-z][a-z0-9-]*(/updates)?( [a-z][a-z-]*)+$'
         for line in "${apt_sources[@]}"; do
