@@ -48,7 +48,13 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
     stubs = {
         "dnf": 'echo "dnf $*" >> "$STUB_LOG"',
         "rpm": 'printf "%s\\n" $STUB_RPM_FILES',
-        "apt-get": 'echo "apt-get $* (DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-})" >> "$STUB_LOG"',
+        # Keeps the sources each `update` read, for the tests of install-test-apt-sources.
+        "apt-get": (
+            'echo "apt-get $* (DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-})" >> "$STUB_LOG"; '
+            'if [ "$1" = update ] && [ -n "${APT_ETC:-}" ]; then '
+            'cat "$APT_ETC/sources.list" "$APT_ETC"/sources.list.d/* >> "$STUB_LOG.updates" 2>/dev/null; '
+            'echo "--" >> "$STUB_LOG.updates"; fi'
+        ),
         # As apt-cache: a stanza per package of that exact name, none for a name no package has.
         "apt-cache": (
             # For a name no package has, the real one prints the packages its pattern matches, and exits 0.
@@ -277,6 +283,8 @@ def test_a_debs_apt_sources_replace_the_images_before_the_first_update(tmp_path:
     result = _run(env, tmp_path)
     assert result.returncode == 0, result.stderr
     assert (apt_etc / "sources.list").read_text().splitlines() == APT_SOURCES
+    # Before the first update, not after it: every update read the leg's sources and nothing else.
+    assert (tmp_path / "dnf.log.updates").read_text().splitlines() == [*APT_SOURCES, "--"]
     assert list((apt_etc / "sources.list.d").iterdir()) == []
     receipt: dict[str, Any] = json.loads((tmp_path / "itest" / "itest-rpm-rocky-9-gxx-11.json").read_text())
     assert receipt["install_test_apt_sources"] == APT_SOURCES
