@@ -282,8 +282,9 @@ The gate
     ``private-rocky-stable`` after the ``2.5.0-rc2`` release), so an anonymous probe never finds
     one; "Re-run all jobs" then rebuilds the leg and ``upload-nexus`` refuses the new bytes.
     ``200`` is published, ``404`` is not; ``401``/``403`` to the authenticated probe refuses the
-    release (it cannot tell). A probe that gets no answer (unreachable, ``5xx`` after retries)
-    builds the leg anyway. Without ``NEXUS_AUTH`` the probe is anonymous and the gate warns.
+    release (it cannot tell). A probe that gets no usable answer (unreachable, ``5xx`` after
+    retries, a redirect, or ``200`` with a ``text/*`` page such as a login form) builds the leg
+    anyway. Without ``NEXUS_AUTH`` the probe is anonymous and the gate warns.
     An HPC leg is not probed by the gate, which cannot reach the cluster: its build job looks at
     the leg's prefix first (below).
 
