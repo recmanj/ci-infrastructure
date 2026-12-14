@@ -898,9 +898,13 @@ def test_checks_hold_no_jinja_and_include_unchanged() -> None:
     assert not [tok for tok in ("{{", "{%", "{#") if tok in source]
 
 
-def _checks(script: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def _checks(script: str, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", "-c", f". {CHECKS}\n{script}"], cwd=tmp_path, capture_output=True, text=True, env={**os.environ}
+        ["bash", "-c", f". {CHECKS}\n{script}"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **env},
     )
 
 
@@ -1293,3 +1297,17 @@ def test_paths_check_allows_build_id_links_for_an_rpm_only(tmp_path: Path, forma
 def test_json_helper(tmp_path: Path) -> None:
     out = _checks("ci_release_json 'a\"b\\c'", tmp_path).stdout
     assert json.loads(out) == 'a"b\\c'
+    # A multi-line install-test-command stays readable in the receipt, and nothing but other control
+    # characters is lost: the last newline too.
+    for text in (
+        'bin/x || exit 1\nfor p in a b; do\n\tbin/y "$p"\ndone\n',
+        "x",
+        "x\n",
+        "x\n\n",
+        "\n",
+        "",
+        "a\\nb",
+    ):
+        out = _checks('ci_release_json "$TEXT"', tmp_path, TEXT=text).stdout
+        assert json.loads(out) == text, repr(text)
+    assert json.loads(_checks("ci_release_json $'a\\ab\\rc'", tmp_path).stdout) == "abc"

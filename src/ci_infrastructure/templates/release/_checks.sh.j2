@@ -224,7 +224,14 @@ ci_release_check_paths() {
   return "$bad"
 }
 
-# ci_release_json STRING: STRING as a JSON string, control characters dropped.
+# ci_release_json STRING: STRING as a JSON string; newlines and tabs escaped, other control
+# characters dropped.
 ci_release_json() {
-  printf '"%s"' "$(printf '%s' "$1" | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+  local s
+  # The x keeps the last newline, which sed leaves outside its pattern space, past $( ).
+  s="$(printf '%s' "$1" | tr -d '\000-\010\013-\037' \
+    | sed -e ':a' -e '$!{N;ba}' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' -e 's/\n/\\n/g'; printf x)"
+  s="${s%x}"
+  if [ "${s%$'\n'}" != "$s" ]; then s="${s%$'\n'}\\n"; fi
+  printf '"%s"' "$s"
 }
