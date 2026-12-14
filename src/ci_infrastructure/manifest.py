@@ -67,7 +67,7 @@ def _check_ci_schedule(v: Any) -> str | bool:
 
 #: Kinds named `release-<channel>` build releases (see :doc:`/configuring/releases`), not CI artifacts.
 RELEASE_KIND_PREFIX: Final = "release-"
-_RELEASE_PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+-]+$")
+_RELEASE_PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 #: A `[release] exclude` glob: CMake `file(GLOB)` syntax, nothing CMake or a heredoc reads specially.
 _RELEASE_EXCLUDE_RE: Final = re.compile(r"^[A-Za-z0-9._+@=,~*?\[\]/-]+$")
 
@@ -856,6 +856,11 @@ class ManifestFile(_Table):
         """The dependency rule of :doc:`/configuring/releases`: a release leg gets exactly the `[[deps]]`
         whose `release-ref` is a string, so every one of them must say which it is."""
         if self.release is not None and self.release.package_name is None:
+            if not _RELEASE_PACKAGE_NAME_RE.fullmatch(self.package.name):
+                raise ValueError(
+                    f"[package].name {self.package.name!r} cannot name a release package "
+                    f"({_RELEASE_PACKAGE_NAME_RE.pattern}): set [release] package-name"
+                )
             self.release.package_name = self.package.name
         nested = [f"[packages.{k}]" for k, e in self.packages.items() if any(d.release_ref is not None for d in e.deps)]
         if nested:

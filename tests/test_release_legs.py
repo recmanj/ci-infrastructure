@@ -64,6 +64,15 @@ def test_package_name_comes_from_release_table(tmp_path: Path) -> None:
     assert ctx["filename"] == "pkg-test-2.5.0~rc1-1.x86_64.rpm"
 
 
+@pytest.mark.parametrize("name", ["-pkg", ".pkg", "pkg name", ""])
+def test_a_release_package_name_that_reads_as_an_option_is_refused(tmp_path: Path, name: str) -> None:
+    """`-pkg` would name the rpm `-pkg-2.5.0...rpm`, which sha256sum takes for an option."""
+    manifest = write_release_repo(tmp_path)
+    manifest.write_text(manifest.read_text().replace("[release]\n", f'[release]\npackage-name = "{name}"\n'))
+    with pytest.raises(Exception, match="package-name"):
+        legs.load(manifest)
+
+
 @pytest.mark.parametrize(
     ("change", "match"),
     [
@@ -145,6 +154,16 @@ def test_a_malformed_leg_package_name_is_refused(tmp_path: Path, name: str) -> N
     named = RPM_LEG.replace('channel = "rpm"\n', f'channel = "rpm"\npackage-name = {name}\n')
     with pytest.raises(ReleaseError, match="package-name"):
         legs.expand(legs.load(write_release_repo(tmp_path, leg=named)), ["release-rpm"], _event())
+
+
+@pytest.mark.parametrize("name", ["-pkg", ".pkg", "lib foo"])
+def test_a_package_name_that_cannot_name_a_release_is_no_default(tmp_path: Path, name: str) -> None:
+    manifest = write_release_repo(tmp_path)
+    text = manifest.read_text()
+    assert text.count('name = "pkg"\n') == 1
+    manifest.write_text(text.replace('name = "pkg"\n', f'name = "{name}"\n'))
+    with pytest.raises(ReleaseError, match=r"cannot name a release package .*set \[release\] package-name"):
+        legs.load(manifest)
 
 
 def test_an_hpc_leg_may_not_name_its_package(tmp_path: Path) -> None:
