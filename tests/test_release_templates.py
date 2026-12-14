@@ -1212,6 +1212,11 @@ def test_a_shared_tmpdir_is_not_a_leak_pattern(tmp_path: Path, tmpdir: str, own:
     (share / "run.sh").write_text("ROOT=${TMPDIR:=/tmp}\n")
     leaks = f"TMPDIR='{tmpdir}'; ci_release_check_leaks {tmp_path / 'p'} \"$(ci_release_own_tmpdir)\""
     assert _checks(leaks, tmp_path).returncode == 0
+    # What the job made there is a leak whichever way its path is written.
+    (share / "src.sh").write_text("SRC=/tmp/ci-src-42/src\n")
+    for made in ("/tmp/ci-src-42", "/tmp//ci-src-42"):
+        assert _checks(f"ci_release_check_leaks {tmp_path / 'p'} {made}", tmp_path).returncode == 1, made
+    (share / "src.sh").unlink()
     # Its own directory is still a leak.
     (share / "paths.sh").write_text(f"BUILD={own}/build\n")
     assert _checks(leaks, tmp_path).returncode == (1 if own else 0)

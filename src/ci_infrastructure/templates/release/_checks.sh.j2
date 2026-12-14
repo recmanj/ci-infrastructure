@@ -155,11 +155,16 @@ ci_release_check_ldd() {
 # ci_release_check_leaks ROOT [EXTRA_PATTERN...]
 # No build-machine path in the installed CMake config, pkg-config or share/ files.
 ci_release_check_leaks() {
-  local root="$1" p hits
+  local root="$1" p q hits
   shift
   local -a args=()
   for p in '/__w/' '/_temp/' 'github-ci/' '/staging/' '/tmpdirs/' '/tmp/build' '/github/home' "$@"; do
-    if [ -n "$p" ]; then args+=(-e "$p"); fi
+    if [ -n "$p" ]; then
+      args+=(-e "$p")
+      # As a tool writes it: with TMPDIR=/tmp/ the job's /tmp//ci-src is /tmp/ci-src in a generated file.
+      q="$(printf '%s' "$p" | tr -s /)"
+      if [ "$q" != "$p" ]; then args+=(-e "$q"); fi
+    fi
   done
   hits="$(find "$root" -type f \( -name '*.cmake' -o -name '*.pc' -o -path '*/share/*' \) -print0 \
     | xargs -0 -r grep -I -n -F "${args[@]}" || true)"
