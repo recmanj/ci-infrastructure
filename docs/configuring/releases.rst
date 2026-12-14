@@ -253,10 +253,12 @@ Outside a workflow
 The gate also runs from a shell, for a repository whose CI is not ci-infrastructure's::
 
    ci-infrastructure-release gate --standalone --kinds release-rpm \
-     --repository ecmwf/<repo> --tag 2.5.0-rc1 --out gate.json
+     --repository ecmwf/<repo> --tag 2.5.0-rc1 --out gate.json \
+     --nexus-read-urls '{"rocky-9": "https://<nexus>/repository/<name>"}'
 
 It releases ``HEAD`` of the manifest's clone, which must have no uncommitted changes; without
-``--tag`` it is a rehearsal. Checks 5, 6 and 8 need a workflow run and are skipped, and the
+``--tag`` it is a rehearsal. A tagged run probes Nexus as in a workflow, so it names the
+repository URL of every rpm leg's ``nexus-target``. Checks 5, 6 and 8 need a workflow run and are skipped, and the
 provenance records ``"standalone": true``. Inside GitHub Actions ``--standalone`` is refused.
 
 Rehearsing from a branch
