@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -44,12 +45,15 @@ _FILENAME_SAFE: Final = "~._+-"
 _DEB_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
 #: What v2 sends a deb with (curl --data-binary: the bytes as the body); Nexus's apt upload takes it.
 DEB_UPLOAD_CONTENT_TYPE: Final = "multipart/form-data"
+#: How a package file starts (an rpm's lead, a deb's ar header): a login or error page does not.
+_MAGIC: Final[Mapping[str, bytes]] = {".rpm": b"\xed\xab\xee\xdb", ".deb": b"!<arch>\ndebian-binary"}
 
 
 @dataclass(frozen=True)
 class Response:
     status: int
     body: bytes = b""
+    content_type: str = ""
 
 
 class Http(Protocol):
@@ -62,6 +66,16 @@ class Http(Protocol):
         auth: str | None = None,
         content_type: str = "application/octet-stream",
     ) -> Response: ...
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is answered as its 3xx: urllib would send the Authorization header on to any host."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_OPENER: Final = urllib.request.build_opener(_NoRedirect)
 
 
 def urllib_http(
@@ -78,11 +92,16 @@ def urllib_http(
     if data is not None:
         request.add_header("Content-Type", content_type)
     try:
-        with urllib.request.urlopen(request, timeout=300) as resp:  # noqa: S310 - https only, see check_url
-            return Response(resp.status, resp.read())
+        with _OPENER.open(request, timeout=300) as resp:  # https only, see check_url
+            return Response(resp.status, resp.read(), resp.headers.get("Content-Type") or "")
     except urllib.error.HTTPError as exc:
-        return Response(exc.code, exc.read() or b"")
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        try:
+            body = exc.read() or b""
+        except (http.client.HTTPException, OSError):
+            body = b""
+        return Response(exc.code, body)
+    # HTTPException: an answer cut short in its body or garbled in its status line.
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
         # 0: no HTTP status at all; the caller retries or reports Nexus unreachable.
         return Response(0, str(exc).encode())
 
@@ -134,6 +153,12 @@ def published_url(base_url: str, filename: str) -> str:
     return f"{base_url}/pool/{name[0]}/{name}/{url.rsplit('/', 1)[1]}"
 
 
+def is_package(filename: str, body: bytes) -> bool:
+    """Whether ``body`` starts as a package of the file's kind does; an HTML page served with 200 does not."""
+    magic = _MAGIC.get(Path(filename).suffix)
+    return magic is None or body.startswith(magic)
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -181,6 +206,12 @@ def probe(
         lambda: http("HEAD", published_url(base_url, filename), auth=auth or None), f"probe of {filename}", sleep
     )
     if resp.status == 200:
+        if resp.content_type.lower().startswith("text/"):
+            print(
+                f"::warning::Nexus probe of {filename}: HTTP 200 with a {resp.content_type} page, not a package; "
+                "building it anyway"
+            )
+            return "unknown"
         return "present"
     if resp.status == 404:
         return "absent"
@@ -230,6 +261,8 @@ def upload(
     url = published_url(base_url, expected_filename)
     existing = _with_retries(lambda: http("GET", url, auth=auth), f"GET {url}", sleep)
     if existing.status == 200:
+        if not is_package(expected_filename, existing.body):
+            raise ReleaseError(f"GET {url}: HTTP 200, but what it serves is not a package (a login or error page?)")
         there = hashlib.sha256(existing.body).hexdigest()
         if there == digest:
             print(f"{url} already holds these bytes ({digest}); nothing to do")
@@ -242,13 +275,30 @@ def upload(
         method, target, content_type = "POST", f"{base_url}/", DEB_UPLOAD_CONTENT_TYPE
     else:
         method, target, content_type = "PUT", url, "application/octet-stream"
-    sent = _with_retries(
-        lambda: http(method, target, data=path.read_bytes(), auth=auth, content_type=content_type),
-        f"{method} {target}",
-        sleep,
-    )
-    if sent.status not in (200, 201, 204):
-        raise ReleaseError(f"{method} {target}: HTTP {sent.status or 'no response'}")
+    for attempt in range(1, _RETRIES + 1):
+        sent = http(method, target, data=path.read_bytes(), auth=auth, content_type=content_type)
+        if sent.status in (200, 201, 204):
+            break
+        # Nexus may have stored the file and the answer been lost: look before sending again, since a
+        # second upload of a stored version is refused. Only a 404 says it did not.
+        stored = _with_retries(lambda: http("GET", url, auth=auth), f"GET {url}", sleep)
+        if stored.status == 200 and hashlib.sha256(stored.body).hexdigest() == digest:
+            print(f"::warning::{method} {target}: HTTP {sent.status or 'no response'}, but Nexus holds the file")
+            break
+        if stored.status == 200 and is_package(expected_filename, stored.body):
+            raise ReleaseError(
+                f"{url} holds other bytes now (sha256 {hashlib.sha256(stored.body).hexdigest()}, ours {digest}): "
+                "versions are immutable; bump rc"
+            )
+        if (sent.status and sent.status < 500) or attempt == _RETRIES:
+            raise ReleaseError(f"{method} {target}: HTTP {sent.status or 'no response'}")
+        if stored.status != 404:
+            raise ReleaseError(
+                f"{method} {target}: HTTP {sent.status or 'no response'}, and GET {url} (HTTP "
+                f"{stored.status or 'no response'}) cannot tell whether Nexus stored it: re-run the failed job"
+            )
+        print(f"::warning::{method} {target}: HTTP {sent.status or 'no response'}; retrying ({attempt}/{_RETRIES - 1})")
+        sleep(5 * attempt)
     check = _with_retries(lambda: http("GET", url, auth=auth), f"GET {url}", sleep)
     if check.status != 200 or hashlib.sha256(check.body).hexdigest() != digest:
         raise ReleaseError(f"{url}: after the upload Nexus serves other bytes (HTTP {check.status})")
@@ -264,6 +314,10 @@ def already_published(
     resp = _with_retries(lambda: http("GET", url, auth=auth), f"GET {url}", sleep)
     if resp.status != 200:
         raise ReleaseError(f"the gate found {url} published, but now: HTTP {resp.status or 'no response'}; re-run all")
+    if not is_package(filename, resp.body):
+        raise ReleaseError(
+            f"the gate found {url} published, but what it serves is not a package (a login or error page?); re-run all"
+        )
     digest = hashlib.sha256(resp.body).hexdigest()
     print(f"{url} was already published ({digest}); not rebuilt")
     return _receipt(url, digest, "already-published", filename)

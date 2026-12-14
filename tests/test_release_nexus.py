@@ -23,6 +23,9 @@ FILENAME = "pkg-2.5.0~rc1-1.x86_64.rpm"
 DEB_FILENAME = "pkg_2.5.0~rc1-1_amd64.deb"
 #: Where the fake apt repository files a POSTed deb, as Nexus does from the package's control data.
 DEB_POOL = f"/pool/p/pkg/{DEB_FILENAME}"
+#: Bytes that start as a package of each kind does.
+RPM_BYTES = b"\xed\xab\xee\xdb rpm-bytes"
+DEB_BYTES = b"!<arch>\ndebian-binary deb-bytes"
 
 
 class _FakeNexus(http.server.BaseHTTPRequestHandler):
@@ -30,25 +33,49 @@ class _FakeNexus(http.server.BaseHTTPRequestHandler):
     fail_next: list[int] = []
     requests: list[tuple[str, str, str | None]] = []
     content_types: list[str | None] = []
+    redirect_to: list[str] = []
+    cut_short: list[bool] = []
+    lose_answers: list[bool] = []
 
     def log_message(self, *args: Any) -> None:
         pass
 
-    def _reply(self, status: int, body: bytes = b"") -> None:
+    def _reply(self, status: int, body: bytes = b"", **headers: str) -> None:
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
     def _handle(self) -> None:
         self.requests.append((self.command, self.path, self.headers.get("Authorization")))
+        if self.redirect_to:
+            self._reply(302, Location=self.redirect_to.pop(0))
+            return
+        if self.cut_short and self.cut_short.pop(0):
+            # Stored, if it is an upload; then an answer that ends partway through its body.
+            if self.command in ("PUT", "POST"):
+                sent = self.rfile.read(int(self.headers["Content-Length"]))
+                self.files[self.path if self.command == "PUT" else self.path.rstrip("/") + DEB_POOL] = sent
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"abc")
+            self.close_connection = True
+            return
         if self.fail_next:
             self._reply(self.fail_next.pop(0))
             return
         if self.command in ("GET", "HEAD"):
             body = self.files.get(self.path)
-            self._reply(404) if body is None else self._reply(200, body)
+            if body is None:
+                self._reply(404)
+            elif body.startswith(b"<html"):
+                self._reply(200, body, Content_Type="text/html;charset=utf-8")
+            else:
+                self._reply(200, body)
         elif self.command == "PUT":
             self.content_types.append(self.headers.get("Content-Type"))
             self.files[self.path] = self.rfile.read(int(self.headers["Content-Length"]))
@@ -60,8 +87,13 @@ class _FakeNexus(http.server.BaseHTTPRequestHandler):
             if not self.path.endswith("/"):
                 self._reply(400)
                 return
-            self.files[self.path.rstrip("/") + DEB_POOL] = body
-            self._reply(200)
+            pool = self.path.rstrip("/") + DEB_POOL
+            if pool in self.files:  # redeployment is off: a stored version is refused
+                self._reply(400)
+                return
+            self.files[pool] = body
+            # lose_answers: the file is stored, the client sees a gateway error.
+            self._reply(502 if self.lose_answers and self.lose_answers.pop(0) else 200)
 
     do_GET = do_HEAD = do_PUT = do_POST = _handle
 
@@ -69,6 +101,7 @@ class _FakeNexus(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def fake() -> Iterator[tuple[str, type[_FakeNexus]]]:
     _FakeNexus.files, _FakeNexus.fail_next, _FakeNexus.requests, _FakeNexus.content_types = {}, [], [], []
+    _FakeNexus.redirect_to, _FakeNexus.lose_answers, _FakeNexus.cut_short = [], [], []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeNexus)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -76,7 +109,7 @@ def fake() -> Iterator[tuple[str, type[_FakeNexus]]]:
     server.shutdown()
 
 
-def _package(tmp_path: Path, content: bytes = b"rpm-bytes") -> tuple[Path, str]:
+def _package(tmp_path: Path, content: bytes = RPM_BYTES) -> tuple[Path, str]:
     path = tmp_path / FILENAME
     path.write_bytes(content)
     return path, hashlib.sha256(content).hexdigest()
@@ -94,13 +127,13 @@ def test_absent_is_uploaded_and_verified(tmp_path: Path, fake: tuple[str, type[_
     receipt = _upload(path, base, digest)
     assert (receipt["action"], receipt["sha256"]) == ("uploaded", digest)
     assert receipt["url"] == f"{base}/{FILENAME}"
-    assert server.files["/repository/rpm/" + FILENAME] == b"rpm-bytes"
+    assert server.files["/repository/rpm/" + FILENAME] == RPM_BYTES
     assert [r[0] for r in server.requests] == ["GET", "PUT", "GET"]
     assert all(r[2] == "Basic dTpzZWNyZXQ=" for r in server.requests)
     assert server.content_types == ["application/octet-stream"]
 
 
-def _deb(tmp_path: Path, content: bytes = b"deb-bytes") -> tuple[Path, str]:
+def _deb(tmp_path: Path, content: bytes = DEB_BYTES) -> tuple[Path, str]:
     path = tmp_path / DEB_FILENAME
     path.write_bytes(content)
     return path, hashlib.sha256(content).hexdigest()
@@ -121,7 +154,7 @@ def test_a_deb_is_posted_to_the_repository_and_verified_in_its_pool(
     assert (receipt["action"], receipt["sha256"], receipt["filename"]) == ("uploaded", digest, DEB_FILENAME)
     # The receipt names where the file is served, not where it was sent.
     assert receipt["url"] == base + DEB_POOL
-    assert server.files["/repository/rpm" + DEB_POOL] == b"deb-bytes"
+    assert server.files["/repository/rpm" + DEB_POOL] == DEB_BYTES
     assert [r[:2] for r in server.requests] == [
         ("GET", "/repository/rpm" + DEB_POOL),
         ("POST", "/repository/rpm/"),
@@ -134,9 +167,9 @@ def test_a_deb_is_posted_to_the_repository_and_verified_in_its_pool(
 def test_a_published_deb_is_never_posted_again(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
     base, server = fake
     path, digest = _deb(tmp_path)
-    server.files["/repository/rpm" + DEB_POOL] = b"deb-bytes"
+    server.files["/repository/rpm" + DEB_POOL] = DEB_BYTES
     assert _upload_deb(path, base, digest)["action"] == "already-present"
-    server.files["/repository/rpm" + DEB_POOL] = b"rebuilt"
+    server.files["/repository/rpm" + DEB_POOL] = DEB_BYTES + b" rebuilt"
     with pytest.raises(ReleaseError, match="versions are immutable; bump rc"):
         _upload_deb(path, base, digest)
     assert [r[0] for r in server.requests] == ["GET", "GET"]
@@ -161,12 +194,108 @@ def test_a_deb_the_pool_does_not_serve_after_the_post_fails(tmp_path: Path, fake
 def test_probe_and_already_published_find_a_deb_in_its_pool(fake: tuple[str, type[_FakeNexus]]) -> None:
     base, server = fake
     assert nexus.probe(base, DEB_FILENAME) == "absent"
-    server.files["/repository/rpm" + DEB_POOL] = b"deb-bytes"
+    server.files["/repository/rpm" + DEB_POOL] = DEB_BYTES
     assert nexus.probe(base, DEB_FILENAME) == "present"
     assert server.requests[-1][:2] == ("HEAD", "/repository/rpm" + DEB_POOL)
     receipt = nexus.already_published(base_url=base, filename=DEB_FILENAME, auth="u:p", sleep=lambda s: None)
     assert (receipt["action"], receipt["url"]) == ("already-published", base + DEB_POOL)
-    assert receipt["sha256"] == hashlib.sha256(b"deb-bytes").hexdigest()
+    assert receipt["sha256"] == hashlib.sha256(DEB_BYTES).hexdigest()
+
+
+def test_a_redirect_is_not_followed_with_the_credential(fake: tuple[str, type[_FakeNexus]]) -> None:
+    """urllib would repeat the request, Authorization header and all, at whatever host Location names."""
+    base, server = fake
+    server.files["/elsewhere"] = RPM_BYTES
+    server.redirect_to = [base.rsplit("/repository", 1)[0] + "/elsewhere"]
+    resp = nexus.urllib_http("GET", f"{base}/{FILENAME}", auth="u:secret")
+    assert resp.status == 302
+    assert [r[:2] for r in server.requests] == [("GET", f"/repository/rpm/{FILENAME}")]
+    server.redirect_to = ["https://example.org/x"]
+    assert nexus.probe(base, FILENAME, auth="u:secret", sleep=lambda s: None) == "unknown"
+
+
+def test_a_page_served_with_200_is_not_a_published_package(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
+    base, server = fake
+    page = b"<html><body>Sign in</body></html>"
+    for filename, served in ((FILENAME, f"/repository/rpm/{FILENAME}"), (DEB_FILENAME, "/repository/rpm" + DEB_POOL)):
+        server.files[served] = page
+        assert nexus.probe(base, filename) == "unknown"
+        with pytest.raises(ReleaseError, match="what it serves is not a package"):
+            nexus.already_published(base_url=base, filename=filename, auth="u:p", sleep=lambda s: None)
+    path, digest = _package(tmp_path)
+    with pytest.raises(ReleaseError, match="HTTP 200, but what it serves is not a package"):
+        _upload(path, base, digest)
+    assert "PUT" not in [r[0] for r in server.requests]
+
+
+def test_a_deb_stored_by_a_post_whose_answer_was_lost_is_not_posted_again(
+    tmp_path: Path, fake: tuple[str, type[_FakeNexus]]
+) -> None:
+    base, server = fake
+    path, digest = _deb(tmp_path)
+    server.lose_answers = [True]
+    receipt = _upload_deb(path, base, digest)
+    assert (receipt["action"], receipt["sha256"]) == ("uploaded", digest)
+    assert [r[0] for r in server.requests] == ["GET", "POST", "GET", "GET"]
+
+
+@pytest.mark.parametrize("answers", [[502, 503, 503, 503], [502, 403]], ids=["no-answer", "refused"])
+def test_an_upload_is_not_repeated_while_nexus_cannot_say_what_it_holds(
+    tmp_path: Path, fake: tuple[str, type[_FakeNexus]], answers: list[int]
+) -> None:
+    base, server = fake
+    path, digest = _deb(tmp_path)
+    server.fail_next = [404, *answers]
+    with pytest.raises(ReleaseError, match="cannot tell whether Nexus stored it"):
+        _upload_deb(path, base, digest)
+    assert [r[0] for r in server.requests].count("POST") == 1
+
+
+def test_an_upload_is_repeated_once_nexus_says_it_holds_nothing(
+    tmp_path: Path, fake: tuple[str, type[_FakeNexus]]
+) -> None:
+    base, server = fake
+    path, digest = _deb(tmp_path)
+    server.fail_next = [404, 502, 503]  # the look, the POST, the look after it: then a 404 and a POST that works
+    assert _upload_deb(path, base, digest)["action"] == "uploaded"
+    assert [r[0] for r in server.requests] == ["GET", "POST", "GET", "GET", "POST", "GET"]
+
+
+def test_an_answer_cut_short_is_no_answer_not_a_crash(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
+    base, server = fake
+    path, digest = _package(tmp_path)
+    # The first GET is cut short and tried again; the PUT is stored and its answer cut short.
+    server.cut_short = [True, False, True]
+    receipt = _upload(path, base, digest)
+    assert (receipt["action"], receipt["sha256"]) == ("uploaded", digest)
+    assert [r[0] for r in server.requests] == ["GET", "GET", "PUT", "GET", "GET"]
+
+
+def test_other_bytes_seen_after_a_failed_upload_are_not_overwritten(
+    tmp_path: Path, fake: tuple[str, type[_FakeNexus]]
+) -> None:
+    """Another run published the version between our look and our retry: its bytes stay."""
+    base, server = fake
+    path, digest = _package(tmp_path)
+    theirs = RPM_BYTES + b" another run's"
+
+    class Racing(_FakeNexus):
+        def do_PUT(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.requests.append(("PUT", self.path, None))
+            self.files[self.path] = theirs
+            self._reply(502)
+
+    server_cls = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Racing)
+    threading.Thread(target=server_cls.serve_forever, daemon=True).start()
+    try:
+        racing = f"http://127.0.0.1:{server_cls.server_address[1]}/repository/rpm"
+        with pytest.raises(ReleaseError, match="holds other bytes now .*versions are immutable"):
+            _upload(path, racing, digest)
+    finally:
+        server_cls.shutdown()
+    assert [r[0] for r in server.requests] == ["GET", "PUT", "GET"]
+    assert server.files[f"/repository/rpm/{FILENAME}"] == theirs
 
 
 def test_published_url() -> None:
@@ -184,7 +313,7 @@ def test_published_url() -> None:
 def test_the_same_bytes_are_a_no_op(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
     base, server = fake
     path, digest = _package(tmp_path)
-    server.files["/repository/rpm/" + FILENAME] = b"rpm-bytes"
+    server.files["/repository/rpm/" + FILENAME] = RPM_BYTES
     assert _upload(path, base, digest)["action"] == "already-present"
     assert [r[0] for r in server.requests] == ["GET"]
 
@@ -192,10 +321,10 @@ def test_the_same_bytes_are_a_no_op(tmp_path: Path, fake: tuple[str, type[_FakeN
 def test_other_bytes_fail_and_are_kept(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
     base, server = fake
     path, digest = _package(tmp_path)
-    server.files["/repository/rpm/" + FILENAME] = b"rebuilt"
+    server.files["/repository/rpm/" + FILENAME] = RPM_BYTES + b" rebuilt"
     with pytest.raises(ReleaseError, match="versions are immutable; bump rc"):
         _upload(path, base, digest)
-    assert server.files["/repository/rpm/" + FILENAME] == b"rebuilt"
+    assert server.files["/repository/rpm/" + FILENAME] == RPM_BYTES + b" rebuilt"
 
 
 def test_a_server_error_is_retried(tmp_path: Path, fake: tuple[str, type[_FakeNexus]]) -> None:
@@ -225,18 +354,18 @@ def test_the_file_name_must_be_the_expected_one(tmp_path: Path, fake: tuple[str,
 def test_probe_and_already_published(fake: tuple[str, type[_FakeNexus]]) -> None:
     base, server = fake
     assert nexus.probe(base, FILENAME) == "absent"
-    server.files["/repository/rpm/" + FILENAME] = b"rpm-bytes"
+    server.files["/repository/rpm/" + FILENAME] = RPM_BYTES
     assert nexus.probe(base, FILENAME) == "present"
     assert server.requests[-1][2] is None  # anonymous
     receipt = nexus.already_published(base_url=base, filename=FILENAME, auth="u:p", sleep=lambda s: None)
-    assert (receipt["action"], receipt["sha256"]) == ("already-published", hashlib.sha256(b"rpm-bytes").hexdigest())
+    assert (receipt["action"], receipt["sha256"]) == ("already-published", hashlib.sha256(RPM_BYTES).hexdigest())
     server.fail_next = [503, 503, 503]
     assert nexus.probe(base, FILENAME, sleep=lambda s: None) == "unknown"
 
 
 def test_a_server_error_on_the_probe_is_retried(fake: tuple[str, type[_FakeNexus]]) -> None:
     base, server = fake
-    server.files["/repository/rpm/" + FILENAME] = b"rpm-bytes"
+    server.files["/repository/rpm/" + FILENAME] = RPM_BYTES
     server.fail_next = [502]
     assert nexus.probe(base, FILENAME, auth="u:secret", sleep=lambda s: None) == "present"
     assert [r[0] for r in server.requests] == ["HEAD", "HEAD"]
@@ -244,7 +373,7 @@ def test_a_server_error_on_the_probe_is_retried(fake: tuple[str, type[_FakeNexus
 
 def test_the_probe_authenticates_with_the_credential(fake: tuple[str, type[_FakeNexus]]) -> None:
     base, server = fake
-    server.files["/repository/rpm/" + FILENAME] = b"rpm-bytes"
+    server.files["/repository/rpm/" + FILENAME] = RPM_BYTES
     assert nexus.probe(base, FILENAME, auth="u:secret") == "present"
     assert nexus.probe(base, "other.rpm", auth="u:secret") == "absent"
     assert [r[2] for r in server.requests] == ["Basic dTpzZWNyZXQ=", "Basic dTpzZWNyZXQ="]
