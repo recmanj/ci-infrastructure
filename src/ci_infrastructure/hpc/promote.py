@@ -43,6 +43,7 @@ from ..release.legs import check_install_prefix
 from . import release_tree, transfer
 from .release_tree import LocalBuild
 from .site import resolve_remote_path
+from .sites import production_roots
 
 DEFAULT_LOCK_ROOT: Final = "$HOME/.cd-locks"
 DEFAULT_LOCK_TIMEOUT: Final = 1800
@@ -303,6 +304,28 @@ def _place_sidecar(conn: Any, src: Path, *, staged: str, dest: str) -> None:
     )
 
 
+def canonical_remote_path(conn: Any, path: str) -> str:
+    """``path`` on the cluster with every symlink resolved; its tail need not exist yet."""
+    proc = conn.execute(["realpath", "-m", "--", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    stdout, _stderr = proc.communicate()
+    resolved = transfer.output_text(stdout).strip()
+    if proc.returncode != 0 or not resolved.startswith("/"):
+        raise CIError(f"could not resolve {path} on the cluster (realpath -m, exit {proc.returncode})")
+    return resolved
+
+
+def check_no_production_alias(conn: Any, prefix: str) -> None:
+    """Refuse a prefix that reaches a production root through a symlink: the text of it does not show."""
+    real = canonical_remote_path(conn, prefix)
+    for root in production_roots():
+        real_root = canonical_remote_path(conn, root)
+        if real == real_root or real.startswith(real_root + "/"):
+            raise CIError(
+                f"the release prefix {prefix} is {real} on the cluster, under the production root {root}: "
+                "refused without allow-production"
+            )
+
+
 def run_promote(
     conn: Any,
     *,
@@ -334,6 +357,8 @@ def run_promote(
         check_install_prefix(prefix, allow_production=allow_production)
     except ReleaseError as exc:
         raise CIError(f"the release prefix {ctx['prefix']} is {prefix} on the cluster: {exc}") from exc
+    if not allow_production:
+        check_no_production_alias(conn, prefix)
     server, repo = e.get("GITHUB_SERVER_URL", ""), e.get("GITHUB_REPOSITORY", "")
     run = {
         "repository": repo,

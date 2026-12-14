@@ -279,6 +279,28 @@ def test_the_production_tree_is_refused(setup: dict[str, Any]) -> None:
         _promote(setup)
 
 
+def test_a_symlink_into_the_production_tree_is_refused(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The prefix reads as a dry-run root; a directory above it is a link into the production tree."""
+    production = tmp_path / "apps"
+    production.mkdir()
+    monkeypatch.setattr(promote, "production_roots", lambda: (str(production),))
+    setup["prefix"].parents[2].mkdir(parents=True)
+    setup["prefix"].parents[1].symlink_to(production, target_is_directory=True)
+    build_dir(setup["build"], setup["ctx"])
+    with pytest.raises(CIError, match="under the production root .*refused without allow-production"):
+        _promote(setup)
+    assert list(production.iterdir()) == []
+    # The production root may be a link itself: both sides are resolved.
+    link = tmp_path / "apps-link"
+    link.symlink_to(production, target_is_directory=True)
+    monkeypatch.setattr(promote, "production_roots", lambda: (str(link),))
+    with pytest.raises(CIError, match="under the production root"):
+        _promote(setup)
+    assert list(production.iterdir()) == []
+
+
 def test_allow_production_promotes_into_the_production_tree(
     setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
