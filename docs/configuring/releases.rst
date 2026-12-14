@@ -353,8 +353,9 @@ other mode in a release: it would use the CI artifact store):
    where the modules live (ecbuild keeps the directory of each library linked from a module, e.g.
    Qt, in the install RUNPATH), and never the CI work tree, ``$TMPDIR`` or the source tree, even
    when the job's ``LD_LIBRARY_PATH`` names them; ``ldd`` must find every library without
-   ``LD_LIBRARY_PATH``, and none in those trees; no build path (``$TMPDIR``, the source and
-   staging trees, ``github-ci/``) may be in a CMake, pkg-config or ``share/`` file; and the smoke
+   ``LD_LIBRARY_PATH``, and none in those trees; no build path (the build, source, dependency and
+   staging trees, ``github-ci/``, and ``$TMPDIR`` itself unless it is the shared ``/tmp`` or
+   ``/var/tmp``) may be in a CMake, pkg-config or ``share/`` file; and the smoke
    command runs in the unpacked prefix. A tree that is not relocatable fails here. A module
    outside ``/usr/local/apps`` is refused: the root is the site's ``production-root`` in
    ``hpc/sites.yml``, so allowing another is a ci-infrastructure change.

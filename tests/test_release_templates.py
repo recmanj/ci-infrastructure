@@ -458,7 +458,8 @@ def test_hpc_release_leg_renders_the_overlay_and_its_install_test(tmp_path: Path
         "unset LD_LIBRARY_PATH",
         'ci_release_check_runpath "$ci_itest_tree" "${ci_release_allowed[@]}" -- "${ci_release_denied[@]}"',
         'ci_release_check_ldd "$ci_itest_tree" "${ci_release_denied[@]}"',
-        "ci_release_check_leaks",
+        'ci_release_check_leaks "$ci_itest_tree" "$install_root" "$build" "${CI_SOURCE_DIR:-}" "${CI_DEPS_DIR:-}" \\',
+        '  "$(ci_release_own_tmpdir)" "${CI_WORK_DIR:-}"',
         "  bin/pkg-version",
     ):
         assert needle in verify, needle
@@ -1185,6 +1186,31 @@ def test_leak_check(tmp_path: Path) -> None:
     (cmake_dir / "pkg-targets.cmake").unlink()
     (cmake_dir / "pkg.pc").write_text("prefix=/scratch/tmp123/build\n")
     assert _checks(f"ci_release_check_leaks {tmp_path / 'p'} /scratch/tmp123", tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize(
+    ("tmpdir", "own"),
+    [
+        ("/etc/ecmwf/ssd/ssd1/tmpdirs/citester.42", "/etc/ecmwf/ssd/ssd1/tmpdirs/citester.42"),
+        ("/tmp/job.42/", "/tmp/job.42"),
+        ("/tmp", ""),
+        ("/tmp//", ""),
+        ("/var/tmp", ""),
+        ("/", ""),
+        ("", ""),
+    ],
+)
+def test_a_shared_tmpdir_is_not_a_leak_pattern(tmp_path: Path, tmpdir: str, own: str) -> None:
+    """Slurm sets TMPDIR=/tmp where the site has no per-job directory; scripts name /tmp rightly."""
+    assert _checks(f"TMPDIR='{tmpdir}' ci_release_own_tmpdir", tmp_path).stdout == own
+    share = tmp_path / "p" / "share" / "pkg"
+    share.mkdir(parents=True)
+    (share / "run.sh").write_text("ROOT=${TMPDIR:=/tmp}\n")
+    leaks = f"TMPDIR='{tmpdir}'; ci_release_check_leaks {tmp_path / 'p'} \"$(ci_release_own_tmpdir)\""
+    assert _checks(leaks, tmp_path).returncode == 0
+    # Its own directory is still a leak.
+    (share / "paths.sh").write_text(f"BUILD={own}/build\n")
+    assert _checks(leaks, tmp_path).returncode == (1 if own else 0)
 
 
 def test_paths_check(tmp_path: Path) -> None:

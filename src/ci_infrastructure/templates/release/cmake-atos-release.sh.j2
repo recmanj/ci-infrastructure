@@ -158,7 +158,9 @@ mkdir -p "$ci_itest_tree"
 zstd -dc "$CI_INSTALL_ARCHIVE" | tar -xf - -C "$ci_itest_tree"
 ci_release_check_runpath "$ci_itest_tree" "${ci_release_allowed[@]}" -- "${ci_release_denied[@]}"
 ci_release_check_ldd "$ci_itest_tree" "${ci_release_denied[@]}"
-ci_release_check_leaks "$ci_itest_tree" "$install_root" "${CI_SOURCE_DIR:-}" "${TMPDIR:-}" "${CI_WORK_DIR:-}"
+# What the job made under $TMPDIR by name, so that a shared $TMPDIR need not be a pattern itself.
+ci_release_check_leaks "$ci_itest_tree" "$install_root" "$build" "${CI_SOURCE_DIR:-}" "${CI_DEPS_DIR:-}" \
+  "$(ci_release_own_tmpdir)" "${CI_WORK_DIR:-}"
 echo "Install test:" {{ install_test_command | sh }} "(in $ci_itest_tree, the unpacked $release_prefix)"
 (
   cd "$ci_itest_tree"

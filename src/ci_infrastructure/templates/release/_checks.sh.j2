@@ -170,6 +170,17 @@ ci_release_check_leaks() {
   fi
 }
 
+# ci_release_own_tmpdir: $TMPDIR where it is the job's own directory (Atos: .../tmpdirs/<user>.<jobid>);
+# nothing where it is unset or the shared /tmp or /var/tmp, which installed scripts name rightly.
+ci_release_own_tmpdir() {
+  local t="${TMPDIR:-}"
+  t="${t%"${t##*[!/]}"}"
+  case "$t" in
+    ""|/tmp|/var/tmp) ;;
+    *) printf '%s' "$t" ;;
+  esac
+}
+
 # ci_release_check_paths PREFIX [rpm]  (paths on stdin, e.g. `rpm -qlp x.rpm`)
 # Every path is under PREFIX, or one of its parent directories, or, for an rpm, one of rpmbuild's
 # build-id links (/usr/lib/.build-id/xx/<hex>[.N], which v2's rpms ship too). Run it after
