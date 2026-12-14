@@ -101,11 +101,29 @@ def test_a_site_not_placed_on_a_cluster_is_refused_not_guessed(tmp_path: Path, s
 
 
 def test_a_site_without_a_sync_tag_step_has_nothing_to_do(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    leg = hpc_leg(tmp_path)
+    leg = {**hpc_leg(tmp_path), "site": "lumi"}
     _promoted(leg)
-    assert _run(tmp_path, _gate_json(leg), cluster_site="lumi") == []
-    assert "site 'lumi' has no sync or tag step" in capsys.readouterr().out
+    # Whatever cluster site is named: the release's own site decides.
+    for cluster_site in ("lumi", "ac-batch"):
+        assert _run(tmp_path, _gate_json(leg), cluster_site=cluster_site) == []
+        assert "has no sync or tag step; nothing to do" in capsys.readouterr().out
     assert not (tmp_path / "locks").exists()
+
+
+def test_a_cluster_site_without_a_step_cannot_skip_a_release_that_needs_one(tmp_path: Path) -> None:
+    leg = hpc_leg(tmp_path)  # built on hpc-batch, an Atos site
+    _promoted(leg)
+    with pytest.raises(CIError, match="cluster site 'lumi' has no sync or tag step, but the release was built on"):
+        _run(tmp_path, _gate_json(leg), cluster_site="lumi")
+    result = CliRunner().invoke(orchestrate.main, ["sync-tag", "--legs", _gate_json(leg), "--cluster-site", "lumi"])
+    assert result.exit_code != 0 and "but the release was built on hpc-batch" in result.output
+    assert not (tmp_path / "locks").exists()
+
+
+def test_a_leg_without_a_site_is_refused(tmp_path: Path) -> None:
+    leg = {**hpc_leg(tmp_path), "site": ""}
+    with pytest.raises(CIError, match="names no site"):
+        _run(tmp_path, _gate_json(leg), cluster_site="ac-batch")
 
 
 def test_a_cluster_site_on_ag_is_refused(tmp_path: Path) -> None:

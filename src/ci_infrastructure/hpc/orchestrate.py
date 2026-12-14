@@ -1178,8 +1178,8 @@ def sync_tag_cmd(
     site_name = site_name or sync_tag.site_of(legs_json, kind)
     cluster_site = cluster_site or site_name
     # Before connecting: refused for a site sites.yml does not place on a cluster, or one on ag.
-    if sync_tag.plan_for(cluster_site) is None:
-        print(f"sync-tag: site {cluster_site!r} has no sync or tag step; nothing to do")
+    if sync_tag.plan_of(legs_json, kind, cluster_site) is None:
+        print(f"sync-tag: the site of the {kind} legs has no sync or tag step; nothing to do")
         return
     site = load_site(site_name, config_path=troika_config, user=troika_user)
     sync_tag.run_sync_tag(

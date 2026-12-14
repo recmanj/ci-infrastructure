@@ -121,6 +121,27 @@ def plan_for(cluster_site: str, sites: Mapping[str, Site] | None = None) -> Plan
     return Plan(cluster_site=cluster_site, source=source, sync=sync, tag_on=tag_on)
 
 
+def plan_of(legs_json: str, kind: str, cluster_site: str, sites: Mapping[str, Site] | None = None) -> Plan | None:
+    """The plan to run, or None when no leg was built on a site with a sync-tag step.
+
+    Whether a step follows promote is the release site's policy, so a cluster site without one
+    cannot wave through a release built on a site that has one.
+    """
+    built_on = {str(leg.get("site") or "") for leg in _legs(legs_json, kind)}
+    if "" in built_on:
+        raise CIError(f"sync-tag: a leg of {kind} names no site")
+    need = sorted(s for s in built_on if site_named(s, sites).sync_tag is not None)
+    if not need:
+        return None
+    plan = plan_for(cluster_site, sites)
+    if plan is None:
+        raise CIError(
+            f"sync-tag: cluster site {cluster_site!r} has no sync or tag step, but the release was built on "
+            f"{', '.join(need)}, which has one: name a cluster site that does"
+        )
+    return plan
+
+
 def commands(module: Module, plan: Plan) -> list[str]:
     """What v2 runs for one module: sync to the other clusters, then (a release) tag."""
     out = ["module load modulemgr", f"modulemgr -v -f sync {module.name}"]
@@ -251,8 +272,8 @@ def run_sync_tag(
     modules = modules_of(legs_json, kind)
     if any(ctx.get("mode") == "rehearsal" for m in modules for ctx in m.legs):
         raise CIError("a rehearsal is never synced or tagged")
-    if modules and plan_for(cluster_site) is None:  # refuses before touching the cluster
-        print(f"sync-tag: site {cluster_site!r} has no sync or tag step; nothing to do")
+    if modules and plan_of(legs_json, kind, cluster_site) is None:  # refuses before touching the cluster
+        print(f"sync-tag: the site of the {kind} legs has no sync or tag step; nothing to do")
         return []
     root = resolve_remote_path(conn, promote.check_lock_root(lock_root)) if modules else ""
     return sync_tag(
