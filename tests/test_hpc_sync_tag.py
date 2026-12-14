@@ -149,7 +149,17 @@ def test_the_packaged_map_never_reaches_ag() -> None:
     ("entry", "match"),
     [
         ({"sync-tag": "rsync"}, "only 'modulemgr' is known"),
-        ({"production-root": "apps"}, "is an absolute path"),
+        ({"production-root": "apps"}, "is a normalised absolute path"),
+        ({"production-root": "/usr/local/./apps"}, "is a normalised absolute path"),
+        ({"production-root": "/usr/local/apps/"}, "is a normalised absolute path"),
+        ({"production-root": "/usr/../apps"}, "is a normalised absolute path"),
+        ({"production-root": "/"}, "is a normalised absolute path"),
+        ({"cluster": "ab,ag"}, "has cluster 'ab,ag'"),
+        ({"cluster": 1}, "has cluster 1"),
+        ({"sync": ["ab,ag"]}, "has sync"),
+        ({"sync": "ab"}, "has sync 'ab'"),
+        ({"tag": ["aa", "ab ag"]}, "has tag"),
+        ({"tag": ["aa", 1]}, "has tag"),
         ({"cluster-name": "aa"}, "unknown key"),
     ],
 )
