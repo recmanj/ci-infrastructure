@@ -162,6 +162,7 @@ jobs:
           prefix: ${{ matrix._release.prefix }}
           smoke-command: ${{ matrix['install-test-command'] }}
           install-test-packages: ${{ join(matrix._release.install_test_packages, ' ') }}
+          install-test-apt-sources: ${{ join(matrix._release.install_test_apt_sources, ',') }}
           leg-id: ${{ matrix._release.leg_id }}
           image: ${{ matrix['install-test-image'] }}
           output-dir: itest

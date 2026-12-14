@@ -13,7 +13,7 @@ import stat
 import subprocess
 import tarfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 import yaml
@@ -81,6 +81,7 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
         "OUTPUT_DIR": str(tmp_path / "itest"),
         "OS_RELEASE": str(os_release),
         "INSTALL_TEST_PACKAGES": "epel-release",
+        "INSTALL_TEST_APT_SOURCES": "",
     }
 
 
@@ -207,6 +208,82 @@ def test_a_debs_install_test_packages_come_first_then_their_sources(tmp_path: Pa
         "apt-get update",
         f"apt-get -y install binutils ./{DEB_FILENAME}",
     ]
+
+
+SNAPSHOT: Final = "http://snapshot.debian.org/archive"
+APT_SOURCES: Final = [
+    f"deb [check-valid-until=no] {SNAPSHOT}/debian/20260815T000000Z bullseye main",
+    f"deb [check-valid-until=no] {SNAPSHOT}/debian-security/20260815T000000Z bullseye-security main",
+]
+
+
+def _apt_etc(tmp_path: Path) -> Path:
+    """An image's /etc/apt, with sources in both formats."""
+    apt_etc = tmp_path / "apt"
+    (apt_etc / "sources.list.d").mkdir(parents=True)
+    (apt_etc / "sources.list").write_text("deb http://deb.debian.org/debian bullseye main\n")
+    (apt_etc / "sources.list.d" / "debian.sources").write_text("Types: deb\n")
+    (apt_etc / "sources.list.d" / "extra.list").write_text("deb http://example.org/ x main\n")
+    return apt_etc
+
+
+def test_a_debs_apt_sources_replace_the_images_before_the_first_update(tmp_path: Path) -> None:
+    apt_etc = _apt_etc(tmp_path)
+    env = {
+        **_as_deb(_setup(tmp_path), tmp_path),
+        "INSTALL_TEST_PACKAGES": "",
+        "INSTALL_TEST_APT_SOURCES": ",".join(APT_SOURCES),
+        "APT_ETC": str(apt_etc),
+    }
+    result = _run(env, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (apt_etc / "sources.list").read_text().splitlines() == APT_SOURCES
+    assert list((apt_etc / "sources.list.d").iterdir()) == []
+    receipt: dict[str, Any] = json.loads((tmp_path / "itest" / "itest-rpm-rocky-9-gxx-11.json").read_text())
+    assert receipt["install_test_apt_sources"] == APT_SOURCES
+
+
+def test_without_apt_sources_the_images_stay(tmp_path: Path) -> None:
+    apt_etc = _apt_etc(tmp_path)
+    env = {**_as_deb(_setup(tmp_path), tmp_path), "INSTALL_TEST_PACKAGES": "", "APT_ETC": str(apt_etc)}
+    assert _run(env, tmp_path).returncode == 0
+    assert (apt_etc / "sources.list").read_text() == "deb http://deb.debian.org/debian bullseye main\n"
+    assert len(list((apt_etc / "sources.list.d").iterdir())) == 2
+    receipt: dict[str, Any] = json.loads((tmp_path / "itest" / "itest-rpm-rocky-9-gxx-11.json").read_text())
+    assert receipt["install_test_apt_sources"] == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "deb [trusted=yes] http://deb.debian.org/debian bullseye main",
+        "deb http://example.org/debian bullseye main",
+        "deb http://deb.debian.org.example.org/debian bullseye main",
+        "deb http://deb.debian.org/../debian bullseye main",
+        "deb-src http://deb.debian.org/debian bullseye main",
+        "deb http://deb.debian.org/debian bullseye",
+    ],
+)
+def test_an_apt_source_off_debians_hosts_or_unsigned_is_refused(tmp_path: Path, source: str) -> None:
+    apt_etc = _apt_etc(tmp_path)
+    env = {
+        **_as_deb(_setup(tmp_path), tmp_path),
+        "INSTALL_TEST_APT_SOURCES": source,
+        "APT_ETC": str(apt_etc),
+    }
+    result = _run(env, tmp_path)
+    assert result.returncode != 0
+    assert f"not an apt source a deb install test takes: {source}" in result.stderr
+    assert (apt_etc / "sources.list").read_text() == "deb http://deb.debian.org/debian bullseye main\n"
+    assert not (tmp_path / "dnf.log").exists()
+
+
+def test_an_rpm_takes_no_apt_sources(tmp_path: Path) -> None:
+    env = {**_setup(tmp_path), "INSTALL_TEST_APT_SOURCES": APT_SOURCES[0]}
+    result = _run(env, tmp_path)
+    assert result.returncode != 0
+    assert "not an apt source a deb install test takes" in result.stderr
+    assert not (tmp_path / "dnf.log").exists()
 
 
 @pytest.mark.parametrize("stray", ["/usr/bin/stray", f"/usr/lib/.build-id/0f/{'a' * 38}"], ids=["bin", "build-id"])

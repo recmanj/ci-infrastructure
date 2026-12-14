@@ -177,7 +177,12 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
   leg's ``x86_64`` is refused here, and ``amd64`` on an rpm leg), a package name of
   ``[a-z0-9.+-]``, and ``[release] maintainer`` (the Maintainer field). The build installs
   ``dpkg-dev`` (``dpkg-shlibdeps``) when the image lacks it; the install test installs with
-  ``apt-get`` and lists the package with ``dpkg-deb``. rpmbuild's ``/usr/lib/.build-id`` links
+  ``apt-get`` and lists the package with ``dpkg-deb``. Optionally ``install-test-apt-sources``:
+  one-line ``deb`` sources that replace the install-test image's own, for a release Debian has
+  moved to its archive (Debian 11's security updates are no longer on ``deb.debian.org``), e.g.
+  ``"deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20260815T000000Z bullseye main"``.
+  Only ``deb``, ``snapshot``, ``archive`` and ``security.debian.org``, and no option but
+  ``check-valid-until=no``: apt still verifies the signatures. rpmbuild's ``/usr/lib/.build-id`` links
   pass the install test's file check in an rpm only.
 - ``hpc-module`` (``execution = "hpc-atos"``): ``site`` (a troika site); ``modules``;
   ``install-prefix`` starts with ``{root}/{package}/{version}`` (then plain components, e.g.

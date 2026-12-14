@@ -5,7 +5,8 @@
 name: Install-test a release package (CD v3, experimental)
 description: >
   In a clean image of the target distribution (the leg's install-test-image, as the job's
-  container): verify SHA256SUMS, install the leg's install-test-packages (e.g. epel-release) and
+  container): verify SHA256SUMS, write the leg's install-test-apt-sources if it has any, install the
+  leg's install-test-packages (e.g. epel-release) and
   then the rpm with dnf or the deb with apt-get, run the leg's smoke command, and check the installed tree: every file
   under the prefix, RUNPATHs $ORIGIN-relative or under the prefix, every ELF loading without
   LD_LIBRARY_PATH, no build-machine path in CMake, pkg-config or share/ files. Writes itest-<leg-id>.json with the
@@ -35,6 +36,12 @@ inputs:
       e.g. epel-release where the package's dependencies come from EPEL. Names only.
     required: false
     default: ''
+  install-test-apt-sources:
+    description: >-
+      apt sources that replace the image's own (_release.install_test_apt_sources, comma-separated),
+      for a release Debian has moved to its archive. A deb only.
+    required: false
+    default: ''
   image:
     description: 'The install-test image, as written in the manifest, for the receipt.'
     required: false
@@ -59,6 +66,7 @@ runs:
         PREFIX: ${{ inputs.prefix }}
         SMOKE_COMMAND: ${{ inputs.smoke-command }}
         INSTALL_TEST_PACKAGES: ${{ inputs.install-test-packages }}
+        INSTALL_TEST_APT_SOURCES: ${{ inputs.install-test-apt-sources }}
         LEG_ID: ${{ inputs.leg-id }}
         IMAGE: ${{ inputs.image }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
@@ -91,6 +99,18 @@ runs:
         for name in "${preinstall[@]}"; do
           if ! [[ $name =~ ^[A-Za-z0-9]([A-Za-z0-9.+_-]*[A-Za-z0-9])?$ ]] || [[ $name == *.rpm || $name == *.deb ]]; then
             echo "::error::install-test-packages: $name is not a distribution package name" >&2
+            exit 1
+          fi
+        done
+        # As release/legs.py checks them: signed binary sources on Debian's own hosts.
+        apt_sources=()
+        if [ -n "$INSTALL_TEST_APT_SOURCES" ]; then
+          IFS=, read -r -a apt_sources <<<"$INSTALL_TEST_APT_SOURCES"
+        fi
+        apt_source_re='^deb( \[check-valid-until=no\])? https?://(deb|snapshot|archive|security)\.debian\.org(/[A-Za-z0-9][A-Za-z0-9._-]*)+ [a-z][a-z0-9-]*(/updates)?( [a-z][a-z-]*)+$'
+        for line in "${apt_sources[@]}"; do
+          if [ "$format" != deb ] || ! [[ $line =~ $apt_source_re ]]; then
+            echo "::error::install-test-apt-sources: not an apt source a deb install test takes: $line" >&2
             exit 1
           fi
         done
@@ -127,6 +147,12 @@ runs:
           dnf -y install binutils "./$FILENAME"
         else
           export DEBIAN_FRONTEND=noninteractive
+          if [ "${#apt_sources[@]}" -gt 0 ]; then
+            # APT_ETC: for the tests. The image's own sources go, in either format.
+            apt_etc="${APT_ETC:-/etc/apt}"
+            rm -f "$apt_etc"/sources.list.d/*.list "$apt_etc"/sources.list.d/*.sources
+            printf '%s\n' "${apt_sources[@]}" > "$apt_etc/sources.list"
+          fi
           apt-get update
           if [ "${#preinstall[@]}" -gt 0 ]; then
             apt-get -y install "${preinstall[@]}"
@@ -160,6 +186,10 @@ runs:
         receipt="$out_dir/itest-$LEG_ID.json"
         # shellcheck source=/dev/null
         os="$(. "$os_release" 2>/dev/null && printf '%s' "${PRETTY_NAME:-}")"
+        apt_sources_json=""
+        for line in "${apt_sources[@]}"; do
+          apt_sources_json+="${apt_sources_json:+, }$(ci_release_json "$line")"
+        done
         preinstalled=""
         for name in "${preinstall[@]}"; do
           preinstalled+="${preinstalled:+, }$(ci_release_json "$name")"
@@ -174,6 +204,7 @@ runs:
           printf '  "image": %s,\n' "$(ci_release_json "$IMAGE")"
           printf '  "os": %s,\n' "$(ci_release_json "$os")"
           printf '  "install_test_packages": [%s],\n' "$preinstalled"
+          printf '  "install_test_apt_sources": [%s],\n' "$apt_sources_json"
           printf '  "smoke_command": %s,\n' "$(ci_release_json "$SMOKE_COMMAND")"
           printf '  "at": %s\n}\n' "$(ci_release_json "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
         } > "$receipt"

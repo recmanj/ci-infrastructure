@@ -60,6 +60,13 @@ _FOREIGN_ARCH: Final[Mapping[str, Mapping[str, str]]] = {
 #: A distribution package an install test installs first: a name, never an option, a file or apt's
 #: ``name+`` / ``name-``.
 _DISTRO_PACKAGE_RE: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.+_-]*[A-Za-z0-9])?$")
+#: One apt source an install test may be given: a signed binary source on one of Debian's own hosts.
+#: The only option is ``check-valid-until=no``, which a dated snapshot or the archive needs; never
+#: ``trusted=yes``. No comma: the sample joins the lines with one.
+_APT_SOURCE_RE: Final = re.compile(
+    r"^deb(?: \[check-valid-until=no\])? https?://(?:deb|snapshot|archive|security)\.debian\.org"
+    r"(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+ [a-z][a-z0-9-]*(?:/updates)?(?: [a-z][a-z-]*)+$"
+)
 #: Debian policy's package name; CPack would lower-case anything else, so the file would not match.
 _PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+-]+$")
 _DEB_PACKAGE_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
@@ -215,10 +222,9 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
             f"({_PACKAGE_NAME_RE.pattern}); an HPC module is named by [release] package-name"
         )
     if channel == CHANNEL_HPC_MODULE:
-        if "install-test-packages" in leg:
-            raise ReleaseError(
-                f"[matrix.{kind}] install-test-packages: an HPC install test loads modules, installs nothing"
-            )
+        for key in ("install-test-packages", "install-test-apt-sources"):
+            if key in leg:
+                raise ReleaseError(f"[matrix.{kind}] {key}: an HPC install test loads modules, installs nothing")
         _require_token(kind, leg, "site")
         modules = leg.get("modules", [])
         if not isinstance(modules, list) or not all(
@@ -243,6 +249,7 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
     if (native := _FOREIGN_ARCH[channel].get(leg["arch"])) is not None:
         raise ReleaseError(f"[matrix.{kind}] arch {leg['arch']!r}: the {channel} name of this arch is {native!r}")
     install_test_packages(kind, leg)
+    install_test_apt_sources(kind, leg)
     check_install_prefix(leg.get("install-prefix"), allow_production=allow_production)
 
 
@@ -257,6 +264,19 @@ def install_test_packages(kind: str, leg: Mapping[str, Any]) -> list[str]:
             f"{_DISTRO_PACKAGE_RE.pattern} and not a .rpm or .deb file"
         )
     return list(names)
+
+
+def install_test_apt_sources(kind: str, leg: Mapping[str, Any]) -> list[str]:
+    """The apt sources a deb leg's install test uses in place of its image's (an archived release)."""
+    lines = leg.get("install-test-apt-sources", [])
+    if lines and leg.get("channel") != CHANNEL_DEB:
+        raise ReleaseError(f"[matrix.{kind}] install-test-apt-sources: only a deb leg installs with apt")
+    if not isinstance(lines, list) or not all(isinstance(s, str) and _APT_SOURCE_RE.fullmatch(s) for s in lines):
+        raise ReleaseError(
+            f"[matrix.{kind}] install-test-apt-sources {lines!r}: a list of one-line apt sources, each "
+            f"{_APT_SOURCE_RE.pattern}"
+        )
+    return list(lines)
 
 
 @dataclass(frozen=True)
@@ -395,6 +415,7 @@ def release_context(
             "cpack_overrides": "",
             "exclude_script": "",
             "install_test_packages": [],
+            "install_test_apt_sources": [],
             # ecbuild sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library linked from a loaded
             # module (Qt, a shared Boost, Python) lands in the RUNPATH; the site's modules live here.
             "runpath_roots": [site.production_root] if site.production_root else [],
@@ -432,6 +453,7 @@ def release_context(
             # install-test-package checks a package's RUNPATH against its prefix alone.
             "runpath_roots": [],
             "install_test_packages": install_test_packages(kind, leg),
+            "install_test_apt_sources": install_test_apt_sources(kind, leg),
         }
     ctx["prefix_sh"] = prefix_shell_word(prefix)
     filename = ctx["filename"]

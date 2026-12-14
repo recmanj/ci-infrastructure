@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from release_fixtures import DEB_INCLUDE, DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RPM_LEG, write_release_repo
@@ -168,6 +168,48 @@ def test_install_test_packages_are_package_names_only(tmp_path: Path, value: str
 def test_an_hpc_leg_takes_no_install_test_packages(tmp_path: Path) -> None:
     with pytest.raises(ReleaseError, match="an HPC install test loads modules, installs nothing"):
         _hpc(tmp_path, leg=HPC_LEG + 'install-test-packages = ["epel-release"]\n')
+
+
+APT_SOURCE: Final = (
+    "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20260815T000000Z"
+    " bullseye-security main"
+)
+
+
+def test_a_deb_legs_apt_sources_reach_the_release_context(tmp_path: Path) -> None:
+    [leg] = _deb(tmp_path)
+    assert leg["_release"]["install_test_apt_sources"] == []
+    main = "deb https://deb.debian.org/debian bullseye main contrib"
+    [leg] = _deb(tmp_path, leg=DEB_LEG + f'install-test-apt-sources = ["{APT_SOURCE}", "{main}"]\n')
+    assert leg["_release"]["install_test_apt_sources"] == [APT_SOURCE, main]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        '"deb http://deb.debian.org/debian bullseye main"',
+        '["deb [trusted=yes] http://deb.debian.org/debian bullseye main"]',
+        '["deb http://example.org/debian bullseye main"]',
+        '["deb http://deb.debian.org.example.org/debian bullseye main"]',
+        '["deb http://deb.debian.org/../debian bullseye main"]',
+        '["deb-src http://deb.debian.org/debian bullseye main"]',
+        '["deb http://deb.debian.org/debian bullseye"]',
+        '["deb http://deb.debian.org/debian bullseye main, deb http://deb.debian.org/debian x main"]',
+        '["deb http://deb.debian.org/debian bullseye main\\ndeb http://example.org/ x main"]',
+        "[1]",
+    ],
+)
+def test_install_test_apt_sources_are_signed_sources_on_debians_hosts(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ReleaseError, match="a list of one-line apt sources"):
+        _deb(tmp_path, leg=DEB_LEG + f"install-test-apt-sources = {value}\n")
+
+
+def test_only_a_deb_leg_takes_apt_sources(tmp_path: Path) -> None:
+    sources = f'install-test-apt-sources = ["{APT_SOURCE}"]\n'
+    with pytest.raises(ReleaseError, match="only a deb leg installs with apt"):
+        legs.expand(legs.load(write_release_repo(tmp_path, leg=RPM_LEG + sources)), ["release-rpm"], _event())
+    with pytest.raises(ReleaseError, match="install-test-apt-sources: an HPC install test loads modules"):
+        _hpc(tmp_path / "hpc", leg=HPC_LEG + sources)
 
 
 def test_an_rpm_leg_has_no_runpath_roots(tmp_path: Path) -> None:
