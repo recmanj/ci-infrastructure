@@ -49,6 +49,13 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
         "dnf": 'echo "dnf $*" >> "$STUB_LOG"',
         "rpm": 'printf "%s\\n" $STUB_RPM_FILES',
         "apt-get": 'echo "apt-get $* (DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-})" >> "$STUB_LOG"',
+        # As apt-cache: a stanza per package of that exact name, none for a name no package has.
+        "apt-cache": (
+            # For a name no package has, the real one prints the packages its pattern matches, and exits 0.
+            '[ "$1" = show ] || exit 2; case " ${STUB_APT_MISSING:-} " in *" $2 "*) '
+            'printf "Package: bash-completion\\nVersion: 1\\n"; exit 0 ;; esac; '
+            'printf "Package: %s\\nVersion: 1\\n" "$2"'
+        ),
         "dpkg-deb": '[ "$1" = --fsys-tarfile ] && [ "$2" = "./$FILENAME" ] && cat "$STUB_DEB_TAR"',
     }
     for name, body in stubs.items():
@@ -276,6 +283,19 @@ def test_an_apt_source_off_debians_hosts_or_unsigned_is_refused(tmp_path: Path, 
     assert f"not an apt source a deb install test takes: {source}" in result.stderr
     assert (apt_etc / "sources.list").read_text() == "deb http://deb.debian.org/debian bullseye main\n"
     assert not (tmp_path / "dnf.log").exists()
+
+
+def test_apt_installs_only_packages_of_exactly_that_name(tmp_path: Path) -> None:
+    """Both validators pass `bash.completion`; apt-get would take it as a pattern and install what matches."""
+    env = {
+        **_as_deb(_setup(tmp_path), tmp_path),
+        "INSTALL_TEST_PACKAGES": "ca-certificates bash.completion",
+        "STUB_APT_MISSING": "bash.completion",
+    }
+    result = _run(env, tmp_path)
+    assert result.returncode != 0
+    assert "no package named exactly bash.completion" in result.stderr
+    assert (tmp_path / "dnf.log").read_text().splitlines() == ["apt-get update (DEBIAN_FRONTEND=noninteractive)"]
 
 
 @pytest.mark.parametrize(

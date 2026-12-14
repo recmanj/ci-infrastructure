@@ -166,6 +166,14 @@ runs:
             printf '%s\n' "${apt_sources[@]}" > "$apt_etc/sources.list"
           fi
           apt-get update
+          # apt-get reads a name no package has as a regular expression (bash.completion installs
+          # bash-completion and more): only names the sources have, exactly.
+          for name in "${preinstall[@]}"; do
+            if ! apt-cache show "$name" 2>/dev/null | grep -Fx "Package: $name" >/dev/null; then
+              echo "::error::install-test-packages: the image's sources have no package named exactly $name" >&2
+              exit 1
+            fi
+          done
           if [ "${#preinstall[@]}" -gt 0 ]; then
             apt-get -y install "${preinstall[@]}"
             apt-get update
