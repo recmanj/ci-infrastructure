@@ -73,7 +73,7 @@ _APT_SOURCE_RE: Final = re.compile(
     r"(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+ [a-z][a-z0-9-]*(?:/updates)?(?: [a-z][a-z-]*)+$"
 )
 #: Debian policy's package name; CPack would lower-case anything else, so the file would not match.
-_PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+-]+$")
+_PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _DEB_PACKAGE_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
 
 #: Release builds and their install-test images come from our registry only.
@@ -220,7 +220,9 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
     _require_str(kind, leg, "build-type")
     _require_token(kind, leg, "platform")
     if "package-name" in leg and (
-        channel == CHANNEL_HPC_MODULE or not _PACKAGE_NAME_RE.fullmatch(str(leg["package-name"]))
+        channel == CHANNEL_HPC_MODULE
+        or not isinstance(leg["package-name"], str)
+        or not _PACKAGE_NAME_RE.fullmatch(leg["package-name"])
     ):
         raise ReleaseError(
             f"[matrix.{kind}] package-name {leg['package-name']!r}: an rpm or deb leg may name its package "
@@ -331,8 +333,10 @@ def source_deps(rm: ReleaseManifest) -> list[dict[str, str]]:
 
 
 def leg_id(kind: str, leg: Mapping[str, Any], compiler_inputs: Sequence[str]) -> str:
+    # A leg's own package-name is part of it: a server and a UI may share a platform and compiler.
     parts = [
         kind.removeprefix("release-"),
+        str(leg.get("package-name", "")),
         str(leg.get("platform", "")),
         *(str(leg.get(f, "")) for f in compiler_inputs),
     ]

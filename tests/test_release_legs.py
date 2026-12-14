@@ -128,12 +128,21 @@ def test_a_package_leg_may_name_its_own_package(tmp_path: Path) -> None:
     assert ctx["package_name"] == "pkg-ui"
     assert ctx["filename"] == "pkg-ui-2.5.0~rc1-1.x86_64.rpm"
     assert ctx["job_key"].startswith("pkg-ui-2.5.0-rc1-")
+    assert ctx["leg_id"] == "rpm-pkg-ui-rocky-9-gxx-11"
     assert 'set(CPACK_PACKAGE_NAME "pkg-ui"' in ctx["cpack_overrides"]
 
 
-@pytest.mark.parametrize("name", ["pkg ui", "pkg/ui", ""])
+def test_a_server_and_a_ui_share_a_platform_and_compiler(tmp_path: Path) -> None:
+    ui = RPM_LEG.replace('channel = "rpm"\n', 'channel = "rpm"\npackage-name = "pkg-ui"\n')
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + ui))
+    server, client = (leg["_release"] for leg in legs.expand(rm, ["release-rpm"], _event())["release-rpm"])
+    assert (server["leg_id"], client["leg_id"]) == ("rpm-rocky-9-gxx-11", "rpm-pkg-ui-rocky-9-gxx-11")
+    assert server["filename"] != client["filename"] and server["job_key"] != client["job_key"]
+
+
+@pytest.mark.parametrize("name", ['"pkg ui"', '"pkg/ui"', '""', '"-pkg"', '".pkg"', "false", "1"])
 def test_a_malformed_leg_package_name_is_refused(tmp_path: Path, name: str) -> None:
-    named = RPM_LEG.replace('channel = "rpm"\n', f'channel = "rpm"\npackage-name = "{name}"\n')
+    named = RPM_LEG.replace('channel = "rpm"\n', f'channel = "rpm"\npackage-name = {name}\n')
     with pytest.raises(ReleaseError, match="package-name"):
         legs.expand(legs.load(write_release_repo(tmp_path, leg=named)), ["release-rpm"], _event())
 
