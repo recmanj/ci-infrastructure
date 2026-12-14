@@ -182,6 +182,12 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
         raise ReleaseError(f"[matrix.{kind}] container {leg['container']!r} is not from {TRUSTED_REGISTRY}")
     if leg["container"].startswith(DEPLOYER_IMAGES):
         raise ReleaseError(f"[matrix.{kind}] container {leg['container']!r}: a build never runs as the deployer")
+    # Whatever the channel: a job may take its container from this field.
+    if str(leg.get("install-test-image", "")).startswith(DEPLOYER_IMAGES):
+        raise ReleaseError(
+            f"[matrix.{kind}] install-test-image {leg['install-test-image']!r}: an install test never runs "
+            "as the deployer"
+        )
     command = _require_str(kind, leg, "install-test-command")
     _require_str(kind, leg, "build-type")
     _require_token(kind, leg, "platform")

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +155,17 @@ def test_release_kinds_are_no_jobs_of_the_generated_ci_yml(tmp_path: Path) -> No
     rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG))
     assert {"release-rpm", "release-hpc"} <= set(rm.m.matrices)
     assert not [k for k in ci_yml.ci_kinds(rm.m) if k.startswith("release-")]
+
+
+def test_an_install_test_in_the_deployers_image_is_refused(tmp_path: Path) -> None:
+    image = 'install-test-image = "eccr.ecmwf.int/private-ci-images-atos-deployer/ubuntu24.04-hpc-runner:latest"'
+    leg = re.sub(r'install-test-image = "[^"]+"', image, RPM_LEG)
+    assert leg != RPM_LEG
+    with pytest.raises(ReleaseError, match="an install test never runs as the deployer"):
+        legs.expand(legs.load(write_release_repo(tmp_path, leg=leg)), ["release-rpm"], _event())
+    # On an HPC leg too, which has no install-test image of its own.
+    with pytest.raises(ReleaseError, match="an install test never runs as the deployer"):
+        _hpc(tmp_path / "hpc", leg=HPC_LEG + image + "\n")
 
 
 def test_a_leg_in_the_deployers_image_is_refused(tmp_path: Path) -> None:
