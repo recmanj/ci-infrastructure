@@ -82,7 +82,8 @@ def check_install_prefix(prefix: object, *, allow_production: bool = False) -> s
         raise ReleaseError(f"install-prefix must be an absolute path, got {prefix!r}")
     p = PurePosixPath(prefix)
     parts = p.parts[1:]
-    if not parts or str(p) != prefix or any(c in (".", "..") for c in parts):
+    # PurePosixPath keeps a leading `//`, which names the same tree as `/`.
+    if not parts or p.parts[0] != "/" or str(p) != prefix or any(c in (".", "..") for c in parts):
         raise ReleaseError(f"install-prefix must be a normalised path below /, got {prefix!r}")
     bad = [c for c in parts if not _PREFIX_COMPONENT_RE.fullmatch(c)]
     if bad:

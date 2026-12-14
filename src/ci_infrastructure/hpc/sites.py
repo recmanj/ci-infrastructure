@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from importlib import resources
-from pathlib import PurePosixPath
 from typing import Any, Final
 
 import yaml
@@ -20,6 +19,8 @@ from .._errors import CIError
 
 SYNC_TAG_MODULEMGR: Final = "modulemgr"
 _KEYS: Final = frozenset({"production-root", "sync-tag", "cluster", "sync", "tag"})
+#: A production root: plain components under one slash, so that it compares as text with a prefix.
+_ROOT_RE: Final = re.compile(r"(?:/[A-Za-z0-9_+-][A-Za-z0-9._+-]*)+")
 #: A cluster as modulemgr names it; one per list element, so no element can smuggle a second.
 _CLUSTER_RE: Final = re.compile(r"[a-z]{2}")
 
@@ -58,13 +59,7 @@ def parse_sites(data: Any) -> dict[str, Site]:
             raise CIError(f"sites.yml: site {name!r} has sync-tag {tool!r}; only {SYNC_TAG_MODULEMGR!r} is known")
         root = fields.get("production-root")
         # Normalised, as a release prefix is: the guard compares the two as text.
-        if root is not None and not (
-            isinstance(root, str)
-            and root.startswith("/")
-            and root != "/"
-            and str(PurePosixPath(root)) == root
-            and not {".", ".."} & set(PurePosixPath(root).parts)
-        ):
+        if root is not None and not (isinstance(root, str) and _ROOT_RE.fullmatch(root)):
             raise CIError(
                 f"sites.yml: site {name!r} has production-root {root!r}; it is a normalised absolute path below /"
             )

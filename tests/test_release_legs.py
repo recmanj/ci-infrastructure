@@ -78,6 +78,8 @@ def test_package_name_comes_from_release_table(tmp_path: Path) -> None:
         (('install-prefix = "/opt/ecmwf"', 'install-prefix = "/opt/../etc"'), "normalised"),
         (('install-prefix = "/opt/ecmwf"', 'install-prefix = "/opt/$HOME"'), "outside"),
         (('install-prefix = "/opt/ecmwf"', 'install-prefix = "/"'), "normalised"),
+        (('install-prefix = "/opt/ecmwf"', 'install-prefix = "//usr/local/apps/pkg"'), "normalised"),
+        (('install-prefix = "/opt/ecmwf"', 'install-prefix = "//opt/ecmwf"'), "normalised"),
         (('arch = "x86_64"', 'arch = "x86 64"'), "arch"),
         (('job-script = "./.ci/build.sh.j2"', 'job-script = "./.ci/build.sh"'), ".j2 recipe"),
     ],
