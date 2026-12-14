@@ -121,6 +121,16 @@ def test_hpc_secrets_only_beside_build_on_hpc(tmp_path: Path) -> None:
     assert _rules(check(_workflow(tmp_path, _job(CHECKOUT + BUILD + pull)))) == ["R1"]
 
 
+def test_the_deployers_pull_secret_is_no_hpc_ci_credential(tmp_path: Path) -> None:
+    """A CI leg with `container-credentials = "ECCR_PULL_ATOS_DEPLOYER"` would build as the deployer."""
+    hpc = "      - uses: ecmwf/ci-infrastructure/actions/build-on-hpc@main\n"
+    for name in ("ECCR_PULL_ATOS_DEPLOYER_NAME", "ECCR_PULL_ATOS_DEPLOYER_TOKEN", "ECCR_PULL_Atos_Deployer_Token"):
+        pull = f"        env:\n          X: ${{{{ secrets.{name} }}}}\n"
+        assert _rules(check(_workflow(tmp_path, _job(CHECKOUT + hpc + pull)))) == ["R1"], name
+    citester = "        env:\n          X: ${{ secrets.ECCR_PULL_ATOS_CITESTER_TOKEN }}\n"
+    assert check(_workflow(tmp_path, _job(CHECKOUT + hpc + citester))) == []
+
+
 def test_a_secret_named_in_plain_text_is_not_held(tmp_path: Path) -> None:
     steps = CHECKOUT + "      - run: curl https://secrets.ecmwf.int\n"
     assert check(_workflow(tmp_path, _job(steps))) == []

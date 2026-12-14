@@ -37,6 +37,8 @@ READER: Final = ("CI_READER_APP_PRIVATE_KEY",)
 S3_PREFIXES: Final = ("ARTIFACT_S3_", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "SCCACHE_")
 # The transitional pull of an HPC identity image, and the HPC user; only beside build-on-hpc.
 HPC_PREFIXES: Final = ("ECCR_PULL_", "HPC_CI_")
+# The pull of the deployer's image: whoever runs in it can write the production module tree.
+DEPLOYER_PREFIXES: Final = ("ECCR_PULL_ATOS_DEPLOYER",)
 NOT_COUNTED: Final = ("GITHUB_TOKEN",)
 
 OWNER: Final = "ecmwf"
@@ -59,12 +61,15 @@ _ALL_SECRETS: Final = re.compile(r"toJSON\(\s*secrets\s*\)", re.IGNORECASE)
 
 
 def secret_class(name: str) -> str | None:
+    name = name.upper()  # GitHub's secret names are case-insensitive
     if name in NOT_COUNTED:
         return None
     if name in READER:
         return "reader"
     if name.startswith(S3_PREFIXES):
         return "s3"
+    if name.startswith(DEPLOYER_PREFIXES):
+        return "privileged"
     if name.startswith(HPC_PREFIXES):
         return "hpc"
     return "privileged"
