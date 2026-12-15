@@ -701,6 +701,15 @@ class ReleaseTable(_Table):
         ),
     )
 
+    requires_ci: bool = Field(
+        default=True,
+        alias="requires-ci",
+        description=(
+            "Whether the release gate waits for a passed `ci.yml` on the commit. `false` is for a repo that has no "
+            "`ci.yml`: the release still builds and tests, and its provenance says CI was not checked."
+        ),
+    )
+
     @field_validator("package_name")
     @classmethod
     def _package_name_shape(cls, v: str | None) -> str | None:

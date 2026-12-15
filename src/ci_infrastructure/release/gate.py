@@ -16,7 +16,8 @@ Checks, in order; the first that fails refuses the release:
    on the commit; for a PR rehearsal also the ``pull_request`` run of the PR's head. A branch
    rehearsal takes only a ``push`` or ``workflow_dispatch`` run of its commit: CI may need
    dispatching on the branch. Waits while CI runs, or has not started yet, up to ci-wait-seconds;
-   refuses on a failed run.
+   refuses on a failed run. Skipped with ``[release] requires-ci = false``, which a repo that has
+   a ``ci.yml`` may not set.
 6. The tag did not move: earlier runs of this workflow for the tag, in any letter case, built the same commit.
 7. Each source dep's release-ref is a tag or a commit SHA, never a branch; resolved to a SHA.
 8. The workflow file at this commit passes check-cd-workflow.
@@ -62,6 +63,7 @@ from .detect import REHEARSAL_BRANCH_PREFIX, ReleaseEvent, classify
 from .version import MODE_REHEARSAL, MODE_RELEASE, check_tag_matches_version, read_project_version
 
 CI_WORKFLOW: Final = "ci.yml"
+CI_WORKFLOW_PATH: Final = f".github/workflows/{CI_WORKFLOW}"
 KILL_SWITCH_ON: Final = "on"
 _SHA_RE: Final = re.compile(r"^[0-9a-f]{40}$")
 _TAG_EVENTS: Final = frozenset({"push", "workflow_dispatch"})
@@ -310,19 +312,24 @@ def run_gate(
     if event.version.tag is not None:
         check_tag_matches_version(event.version, project_version)
     ci_run: dict[str, Any] = {}
+    if not meta.requires_ci and (inp.repo_root / CI_WORKFLOW_PATH).exists():
+        raise ReleaseError(f"[release] requires-ci = false, but the repo has {CI_WORKFLOW_PATH}: drop the setting")
     if inp.standalone:
         print("::warning::standalone gate: CI on this commit, earlier runs of the tag and the workflow are not checked")
     else:
         # 5
-        ci_run = wait_for_ci(
-            api,
-            inp.repository,
-            event,
-            wait_seconds=inp.ci_wait_seconds,
-            poll_seconds=inp.poll_seconds,
-            sleep=sleep,
-            clock=clock,
-        )
+        if meta.requires_ci:
+            ci_run = wait_for_ci(
+                api,
+                inp.repository,
+                event,
+                wait_seconds=inp.ci_wait_seconds,
+                poll_seconds=inp.poll_seconds,
+                sleep=sleep,
+                clock=clock,
+            )
+        else:
+            print("::warning::[release] requires-ci = false: this commit passed no CI before its release")
         # 6
         check_tag_not_moved(api, inp, event)
     # 7
@@ -375,7 +382,7 @@ def run_gate(
         "head_sha": event.head_sha,
         "pr_number": event.pr_number,
         "ci_run": None
-        if inp.standalone
+        if not ci_run
         else {"id": ci_run.get("id"), "url": ci_run.get("html_url"), "event": ci_run.get("event")},
         "source_deps": deps,
         "containers": sorted(

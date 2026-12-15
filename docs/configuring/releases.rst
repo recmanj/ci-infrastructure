@@ -271,6 +271,9 @@ The gate
    While CI is running, or has not started, the gate waits, polling
    every minute up to ``ci-wait-seconds`` (``ARTIFACT_WAIT_TIMEOUT``, else two hours). A failed run
    refuses at once. A ``ci-result`` status is never trusted: any workflow can post one.
+   A repo that has no ``ci.yml`` sets ``[release] requires-ci = false`` to skip this check: its
+   release still builds and tests, and the provenance has no CI run. With a ``ci.yml`` the gate
+   refuses the setting.
 6. The tag has not moved: an earlier run of this workflow for the tag built the same commit.
 7. Each string ``release-ref`` is a tag or commit of its repo; a branch is refused.
 8. The workflow file at the commit passes ``check-cd-workflow`` (below).

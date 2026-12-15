@@ -318,6 +318,21 @@ def test_failed_ci_is_refused_at_once(root: Path) -> None:
     assert clock.sleeps == []
 
 
+def test_a_repo_without_ci_is_released_unchecked_and_the_provenance_says_so(tmp_path: Path) -> None:
+    write_release_repo(tmp_path, release_extra="requires-ci = false")
+    clock = Clock()
+    result = _gate(tmp_path, api=Api([[]]), clock=clock)
+    assert clock.sleeps == []
+    assert result.provenance["ci_run"] is None and result.provenance["standalone"] is False
+
+
+def test_a_repo_that_has_ci_cannot_opt_out_of_it(tmp_path: Path) -> None:
+    write_release_repo(tmp_path, release_extra="requires-ci = false")
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text("name: CI\n")
+    with pytest.raises(ReleaseError, match="requires-ci = false, but the repo has .github/workflows/ci.yml"):
+        _gate(tmp_path)
+
+
 def test_ci_still_running_is_waited_for(root: Path) -> None:
     api = Api([[_run(status="in_progress", conclusion=None)], [_run(status="in_progress", conclusion=None)], [_run()]])
     clock = Clock()
