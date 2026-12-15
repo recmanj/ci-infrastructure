@@ -1222,6 +1222,52 @@ def test_a_shared_tmpdir_is_not_a_leak_pattern(tmp_path: Path, tmpdir: str, own:
     assert _checks(leaks, tmp_path).returncode == (1 if own else 0)
 
 
+@pytest.mark.parametrize("check", ["runpath", "ldd", "leaks"])
+def test_a_check_that_cannot_list_the_files_fails(tmp_path: Path, check: str) -> None:
+    share = tmp_path / "p" / "share"
+    share.mkdir(parents=True)
+    for script, root in (("find() { return 127; }; ", "p"), ("", "missing"), ("CI_RELEASE_FILE_LIST=/nowhere; ", "p")):
+        result = _checks(f"{script}ci_release_check_{check} {tmp_path / root} {tmp_path / root}", tmp_path)
+        assert result.returncode == 1 and "cannot list the files" in result.stderr, (script, root)
+
+
+def test_the_leak_check_needs_no_xargs(tmp_path: Path) -> None:
+    """The stock rockylinux:8 image has none."""
+    share = tmp_path / "p" / "share"
+    share.mkdir(parents=True)
+    (share / "x.txt").write_text("X=/__w/pkg\n")
+    result = _checks(f"xargs() {{ return 127; }}; ci_release_check_leaks {tmp_path / 'p'}", tmp_path)
+    assert result.returncode == 1 and "x.txt" in result.stderr
+
+
+def test_the_leak_check_reads_every_file_of_a_large_tree(tmp_path: Path) -> None:
+    share = tmp_path / "p" / "share"
+    share.mkdir(parents=True)
+    for i in range(1001):
+        (share / f"{i:04}.txt").write_text("fine\n")
+    leaks = f"ci_release_check_leaks {tmp_path / 'p'}"
+    assert _checks(leaks, tmp_path).returncode == 0
+    for name in ("0000.txt", "1000.txt"):
+        (share / name).write_text("X=/__w/pkg\n")
+        result = _checks(leaks, tmp_path)
+        assert result.returncode == 1 and name in result.stderr
+        (share / name).write_text("fine\n")
+
+
+@pytest.mark.parametrize(
+    ("check", "tool"),
+    [("runpath", "readelf"), ("ldd", "ldd"), ("leaks", "grep"), ("runpath", "od"), ("ldd", "head")],
+    ids=lambda v: str(v),
+)
+def test_a_check_without_its_tool_fails(tmp_path: Path, check: str, tool: str) -> None:
+    (tmp_path / "p").mkdir()
+    hide = f'command() {{ [ "$2" != {tool} ] && builtin command "$@"; }}; '
+    call = f"ci_release_check_{check} {tmp_path / 'p'} {tmp_path / 'p'}"
+    assert _checks(call, tmp_path).returncode == 0
+    result = _checks(hide + call, tmp_path)
+    assert result.returncode == 1 and f"{tool} is not installed" in result.stderr
+
+
 def test_paths_check(tmp_path: Path) -> None:
     ok = "printf '%s\\n' /opt /opt/ecmwf /opt/ecmwf/bin/x | ci_release_check_paths /opt/ecmwf"
     assert _checks(ok, tmp_path).returncode == 0

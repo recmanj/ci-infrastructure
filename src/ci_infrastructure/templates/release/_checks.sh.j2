@@ -10,6 +10,22 @@ ci_release_is_elf() {
   [ -f "$1" ] && [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
 }
 
+# ci_release_ready ROOT TOOL...: without a tool, or a list of the files, a check would find nothing, and pass.
+ci_release_ready() {
+  local root="$1" tool
+  shift
+  for tool in head od tr sed grep readlink "$@"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "ci-release: $tool is not installed: cannot check the install tree" >&2
+      return 1
+    fi
+  done
+  if ! ci_release_files "$root" >/dev/null 2>&1; then
+    echo "ci-release: cannot list the files of $root: cannot check the install tree" >&2
+    return 1
+  fi
+}
+
 # ci_release_under PATH PREFIX...: PATH is one of the prefixes, or below one (text only).
 ci_release_under() {
   local path="$1" d
@@ -87,6 +103,7 @@ ci_release_files() {
 ci_release_check_runpath() {
   local root="$1" bad=0 f entry ok d
   shift
+  ci_release_ready "$root" readelf || return 1
   local -a raw_allowed=() raw_denied=() allowed=() denied=()
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do raw_allowed+=("$1"); shift; done
   if [ $# -gt 0 ]; then shift; raw_denied=("$@"); fi
@@ -139,6 +156,7 @@ ci_release_check_runpath() {
 ci_release_check_ldd() {
   local root="$1" bad=0 f missing lib real d out real_root
   shift
+  ci_release_ready "$root" ldd || return 1
   local -a denied=()
   ci_release_prefixes denied "$@" || return 1
   ci_release_add_canonical denied || return 1
@@ -173,9 +191,10 @@ ci_release_check_ldd() {
 # ci_release_check_leaks ROOT [EXTRA_PATTERN...]
 # No build-machine path in the installed CMake config, pkg-config or share/ files.
 ci_release_check_leaks() {
-  local root="$1" p q hits
+  local root="$1" p q f i rc hits=""
   shift
-  local -a args=()
+  ci_release_ready "$root" || return 1
+  local -a args=() files=() batch=()
   for p in '/__w/' '/_temp/' 'github-ci/' '/staging/' '/tmpdirs/' '/tmp/build' '/github/home' "$@"; do
     if [ -n "$p" ]; then
       args+=(-e "$p")
@@ -184,8 +203,20 @@ ci_release_check_leaks() {
       if [ "$q" != "$p" ]; then args+=(-e "$q"); fi
     fi
   done
-  hits="$(ci_release_files "$root" | grep -z -a -E '\.(cmake|pc)$|/share/' \
-    | xargs -0 -r grep -I -n -F "${args[@]}" || true)"
+  while IFS= read -r -d '' f; do
+    case "$f" in *.cmake|*.pc|*/share/*) files+=("$f") ;; esac
+  done < <(ci_release_files "$root")
+  # In batches, for the length of a command line; not with xargs, which the stock rockylinux:8 lacks.
+  for ((i = 0; ; i += 500)); do
+    batch=("${files[@]:i:500}")
+    [ -n "${batch[*]}" ] || break
+    rc=0
+    hits+="$(grep -I -H -n -F "${args[@]}" -- "${batch[@]}")" || rc=$?
+    if [ "$rc" -gt 1 ]; then
+      echo "ci-release: grep failed (exit $rc): cannot check the install tree" >&2
+      return 1
+    fi
+  done
   if [ -n "$hits" ]; then
     echo "ci-release: build paths leaked into the install tree:" >&2
     printf '%s\n' "$hits" >&2
