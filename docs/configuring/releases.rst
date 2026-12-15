@@ -464,6 +464,16 @@ needing ``ci-approval`` and ``gate`` directly; every ``upload-artifact`` with ``
        - id: check-cd-workflow
          args: [--allow-ref, feature/cd-v3]
 
+A repo that also runs the ``check-ci-credentials`` hook exempts the gate job, which holds the test
+Nexus secrets beside a checkout, in ``.github/ci-approval-allowlist.yml``:
+
+.. code-block:: yaml
+
+   credentials:
+     - workflow: cd-v3.yml
+       jobs: [gate]
+       reason: The release gate probes the test Nexus; check-cd-workflow holds the job's shape.
+
 Job names
 ---------
 
