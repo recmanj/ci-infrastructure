@@ -20,7 +20,8 @@ Checks, in order; the first that fails refuses the release:
 6. The tag did not move: earlier runs of this workflow for the tag, in any letter case, built the same commit.
 7. Each source dep's release-ref is a tag or a commit SHA, never a branch; resolved to a SHA.
 8. The workflow file at this commit passes check-cd-workflow.
-9. The release legs, each with its ``_release`` context.
+9. The release legs, each with its ``_release`` context; refused when they are built on HPC sites
+   that sync-tag could not finish (``hpc.sites.plans_for``).
 10. In a publishing mode, each rpm leg already on Nexus is marked ``already-published``: its build
     is skipped, and publish only records it. Never dropped. The probe authenticates with the Nexus
     credential from ``$NEXUS_AUTH`` (the publish credential: the test repositories are private and
@@ -53,7 +54,9 @@ from typing import Any, Final
 import click
 
 from .. import check_cd_workflow
+from .._errors import CIError
 from .._github_api import IN_PROGRESS_STATUSES, JSON, gh_api_rest, write_outputs
+from ..hpc.sites import plans_for
 from . import ReleaseError, legs, nexus
 from .detect import REHEARSAL_BRANCH_PREFIX, ReleaseEvent, classify
 from .version import MODE_REHEARSAL, MODE_RELEASE, check_tag_matches_version, read_project_version
@@ -336,6 +339,16 @@ def run_gate(
         raise ReleaseError("the release workflow breaks the rules check-cd-workflow enforces:\n" + "\n".join(problems))
     # 9
     expanded = legs.expand(rm, inp.kinds, event, allow_production=inp.allow_production, hpc_root=inp.hpc_root)
+    hpc_sites = [
+        str(leg["site"])
+        for kl in expanded.values()
+        for leg in kl
+        if leg["_release"]["channel"] == legs.CHANNEL_HPC_MODULE
+    ]
+    try:
+        plans_for(hpc_sites)
+    except CIError as exc:
+        raise ReleaseError(str(exc)) from exc
     # 10
     if event.mode != MODE_REHEARSAL:
         probe = probe or _probe(inp.nexus_read_urls, inp.allow_production, inp.nexus_auth)

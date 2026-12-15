@@ -332,6 +332,8 @@ def release_context(
                 "version": hpc_version,
                 "tag": "new" if version.mode == MODE_RELEASE else "",
             },
+            # False: the site has no such step, and release-record says so.
+            "sync_tag": site.sync_tag is not None,
             "cpack_overrides": "",
             "exclude_script": "",
             # ecbuild sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library linked from a loaded
@@ -417,8 +419,8 @@ def expand(
             # Two legs writing one Nexus file or one HPC prefix: the second would be "already published"
             # with the first's bytes.
             if ctx["channel"] == CHANNEL_HPC_MODULE:
-                artifact = ("hpc", ctx["prefix"])
-                where = f"the HPC prefix {ctx['prefix']}"
+                artifact = (f"hpc:{leg['site']}", ctx["prefix"])
+                where = f"the HPC prefix {ctx['prefix']} on {leg['site']}"
             else:
                 artifact = (ctx["nexus_target"], ctx["filename"])
                 where = f"{ctx['filename']} to nexus-target {ctx['nexus_target']!r}"

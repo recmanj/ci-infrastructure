@@ -182,3 +182,18 @@ def test_cli_writes_the_record_and_fails_when_partial(tmp_path: Path, monkeypatc
     _artifacts(tmp_path / "a")
     result = CliRunner().invoke(record.main, [*args, "--publish", "true", "--out", str(out)])
     assert result.exit_code == 0, result.output
+
+
+def test_a_leg_whose_site_has_no_sync_tag_step_says_so(tmp_path: Path) -> None:
+    by_kind = _legs()
+    [leg] = by_kind["release-rpm"]["include"]
+    leg["site"], leg["_release"]["sync_tag"] = "ag-batch", False
+    for publish in (True, False):
+        rec, _ = record.build_record(
+            provenance=_PROV, legs_by_kind=by_kind, artifacts=_artifacts(tmp_path), publish=publish
+        )
+        assert (rec["legs"][0]["site"], rec["legs"][0]["sync_tag"]) == ("ag-batch", False)
+        assert ("(not synced or tagged: ag-batch)" in record.summary(rec)) is publish
+    leg["_release"]["sync_tag"] = True
+    rec, _ = record.build_record(provenance=_PROV, legs_by_kind=by_kind, artifacts=tmp_path, publish=True)
+    assert "not synced" not in record.summary(rec)

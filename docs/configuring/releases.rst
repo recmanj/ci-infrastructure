@@ -122,7 +122,7 @@ The manifest
    cxx-compiler-binary = "g++"
    runs-on = "hpc"
    container = "eccr.ecmwf.int/private-ci-images-atos-citester/ubuntu24.04-hpc-runner:latest"
-   site = "hpc-batch"
+   site = "ac-batch"                                       # one cluster, not hpc-batch (below)
    modules = ["load prgenv/gnu", "unload gcc", "load gcc/old", "load cmake", "load ninja"]
    time = "01:00:00"
    build-type = "Release"
@@ -233,7 +233,8 @@ The gate
 6. The tag has not moved: an earlier run of this workflow for the tag built the same commit.
 7. Each string ``release-ref`` is a tag or commit of its repo; a branch is refused.
 8. The workflow file at the commit passes ``check-cd-workflow`` (below).
-9. The release legs, each with its ``_release`` context.
+9. The release legs, each with its ``_release`` context. Legs on HPC sites that sync-tag could not
+   finish are refused, in a rehearsal too (see ``sync-tag-hpc`` below).
 10. For a publishing run, each rpm already on Nexus (a ``HEAD`` of its URL) is marked
     ``already-published``. It stays in the matrix, its build and install test are skipped, and
     the publish job records what Nexus holds. The probe authenticates with the Nexus credential
@@ -339,23 +340,20 @@ runs none of them: it never calls ``software-sync`` or ``modulemgr``.
 
 What a release knows about a site is one entry of ``hpc/sites.yml``: its ``production-root``, and
 whether a promoted module is then synced and tagged (``sync-tag``), from which ``cluster``, to
-which. A site without ``sync-tag`` (``lumi``) is done after promote.
+which. ``sync-tag-hpc`` takes the sites the legs name one at a time, over a connection to each, and
+plans only that site's legs. A site without ``sync-tag`` (``lumi``, ``ag-batch``) is done after
+promote: nothing is synced or tagged, and the release record says so. Unlike v2, nothing is guessed:
 
-Where a module is synced to and tagged on is keyed by the *cluster site*: the leg's troika
-``site``, or the ``cluster-site`` input of ``hpc-sync-tag`` (for a module built through another
-site name). Unlike v2, nothing is guessed, and nothing is ever synced from or to, or tagged on,
-``ag``:
-
-- A cluster site ``sites.yml`` does not list, or lists without a cluster, is refused, before the
-  cluster is touched. ``hpc-batch`` has none: it lands on any cluster, so v2's fallback to
-  ``aa-batch`` would sync the wrong cluster's tree (``2.5.0-rc5`` was built on ``ac`` and planned ``-m ab,ac,ad``). Build and promote
-  on ``aa-batch`` … ``ad-batch``, or name the one with ``cluster-site``.
-- A cluster site on ``ag``, or one whose sync or tag targets name ``ag``, is refused. ``sites.yml`` keeps
-  v2's ``ag-batch`` entries (no sync, tag on ``ag``) for parity, but ``ag-batch`` is always refused,
-  so ``ag`` is never tagged either.
+- ``hpc-batch`` takes no release leg: it lands on any cluster, so v2's fallback to ``aa-batch``
+  would sync the wrong cluster's tree (``2.5.0-rc5`` was built on ``ac`` and planned
+  ``-m ab,ac,ad``). Name ``aa-batch`` … ``ad-batch``. CI legs may keep ``hpc-batch``.
+- One release is not built on two clusters that sync to each other (``aa-batch`` and ``ac-batch``):
+  each module would overwrite the other.
+- Nothing is ever synced from or to, or tagged on, ``ag``, whatever ``sites.yml`` says.
+- Legs of one compiler on two sites need a ``platform`` each: the leg id is made of the two.
 - Under the lock it reads the cluster the connection runs on from its ``hostname`` (an Atos node
   such as ``ac6-115.bullx`` is ``ac``; ``$EC_CLUSTER``, when the login shell sets it, must agree),
-  and refuses when that is ``ag``, cannot be told, or is not the cluster site's cluster.
+  and refuses when that is ``ag``, cannot be told, or is not the site's cluster.
 
 .. note::
 

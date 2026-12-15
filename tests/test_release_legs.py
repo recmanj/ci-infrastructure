@@ -136,7 +136,7 @@ def test_an_hpc_leg_installs_under_the_dry_run_root(tmp_path: Path) -> None:
     # What the install test lets a RUNPATH name besides the prefix: the module tree.
     assert ctx["runpath_roots"] == ["/usr/local/apps"]
     meta = json.loads(ctx["build_meta"])
-    assert meta["site"] == "hpc-batch" and meta["modules"][2] == "load gcc/old"
+    assert meta["site"] == "ac-batch" and meta["modules"][2] == "load gcc/old"
     assert "_resolved" not in leg
 
 
@@ -177,7 +177,7 @@ def test_a_leg_in_the_deployers_image_is_refused(tmp_path: Path) -> None:
         _hpc(tmp_path, leg=leg)
 
 
-_LUMI_LEG = HPC_LEG.replace('site = "hpc-batch"', 'site = "lumi"')
+_LUMI_LEG = HPC_LEG.replace('site = "ac-batch"', 'site = "lumi"')
 
 
 def test_a_site_without_a_production_root_takes_only_a_variable_root(tmp_path: Path) -> None:
@@ -190,7 +190,7 @@ def test_a_site_without_a_production_root_takes_only_a_variable_root(tmp_path: P
 
 def test_a_site_sites_yml_does_not_list_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ReleaseError, match="site 'elsewhere' is not in sites.yml"):
-        _hpc(tmp_path, leg=HPC_LEG.replace('site = "hpc-batch"', 'site = "elsewhere"'))
+        _hpc(tmp_path, leg=HPC_LEG.replace('site = "ac-batch"', 'site = "elsewhere"'))
 
 
 @pytest.mark.parametrize("root", ["/ec/res4/scratch/me/cd", "$HOME/cd-v3", "$HPCPERM/x/y"])
@@ -224,7 +224,7 @@ def test_a_bad_hpc_root_is_refused(tmp_path: Path, root: str, match: str) -> Non
         (('/{version}/GNU/8.5"', '/{version}GNU"'), "only /<component>"),
         (('install-test-command = "bin/pkg-version"', 'install-test-command = "/opt/bin/x"'), "relative"),
         (('"load cmake"]', '"load cmake; rm -rf /"]'), "modules"),
-        (('site = "hpc-batch"\n', ""), "needs 'site'"),
+        (('site = "ac-batch"\n', ""), "needs 'site'"),
         (('options = "release"\n', ""), "needs 'options'"),
         (('container = "eccr.ecmwf.int/', 'container = "docker.io/'), "not from eccr"),
         (('channel = "hpc-module"', 'channel = "rpm"'), "builds on 'runner'"),
@@ -240,6 +240,10 @@ def test_two_hpc_legs_installing_one_prefix_are_refused(tmp_path: Path) -> None:
     rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG + twin))
     with pytest.raises(ReleaseError, match="both publish the HPC prefix"):
         legs.expand(rm, ["release-hpc"], _event())
+    # Another site has a tree of its own.
+    elsewhere = twin.replace('site = "ac-batch"', 'site = "ag-batch"')
+    rm = legs.load(write_release_repo(tmp_path / "ag", leg=RPM_LEG + HPC_LEG + elsewhere))
+    assert len(legs.expand(rm, ["release-hpc"], _event())["release-hpc"]) == 2
 
 
 @pytest.mark.parametrize(

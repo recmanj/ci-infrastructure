@@ -9,9 +9,9 @@ description: >
   software-sync are not safe to run concurrently): check that promote installed it, and print
   the modulemgr / software-sync commands v2 would run (sync to the other clusters; tag a
   release, never a prerelease). Milestone 1 runs none of them. <lock-root>/DISABLED stops it.
-  sites.yml must place the cluster site on a cluster (hpc-batch has none: nothing is guessed),
-  not ag, and the connection must land on it; nothing touches ag. A site without sync-tag
-  there (lumi) has no such step.
+  Each site the legs were built on is handled over its own connection, which must land on the
+  site's cluster in sites.yml. A site without sync-tag there (lumi, ag-batch) has no such step;
+  nothing touches ag.
   hold-seconds keeps the lock longer, for contention tests. See docs/configuring/releases.rst.
 
 inputs:
@@ -22,16 +22,6 @@ inputs:
     description: 'The release kind of the HPC legs.'
     required: false
     default: 'release-hpc'
-  site:
-    description: 'Troika site; empty uses the one the legs name.'
-    required: false
-    default: ''
-  cluster-site:
-    description: >-
-      The sites.yml site the module was built and promoted on (e.g. ac-batch). Empty
-      uses site. A site it does not list, or lists without a cluster, is refused.
-    required: false
-    default: ''
   troika-user:
     description: 'Remote user for troika. Empty lets ssh/troika decide.'
     required: false
@@ -66,8 +56,6 @@ runs:
       env:
         LEGS: ${{ inputs.legs }}
         KIND: ${{ inputs.kind }}
-        SITE: ${{ inputs.site }}
-        CLUSTER_SITE: ${{ inputs.cluster-site }}
         TROIKA_USER: ${{ inputs.troika-user }}
         TROIKA_CONFIG: ${{ inputs.troika-config }}
         LOCK_ROOT: ${{ inputs.lock-root }}
@@ -79,8 +67,6 @@ runs:
         # Verbatim: '$HOME/...' is expanded on the cluster, not here.
         args=(--legs "$LEGS" --kind "$KIND" --lock-root "$LOCK_ROOT" --lock-timeout "$LOCK_TIMEOUT"
               --lock-stale-minutes "$LOCK_STALE_MINUTES" --hold-seconds "$HOLD_SECONDS")
-        if [ -n "$SITE" ]; then args+=(--site "$SITE"); fi
-        if [ -n "$CLUSTER_SITE" ]; then args+=(--cluster-site "$CLUSTER_SITE"); fi
         if [ -n "$TROIKA_USER" ]; then args+=(--troika-user "$TROIKA_USER"); fi
         if [ -n "$TROIKA_CONFIG" ]; then args+=(--troika-config "$TROIKA_CONFIG"); fi
         "$CI_INFRASTRUCTURE_PYTHON" -I -u -m ci_infrastructure.hpc sync-tag "${args[@]}"

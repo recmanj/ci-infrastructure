@@ -107,6 +107,7 @@ def build_record(
                     "build": meta,
                     "itest": itest,
                     "receipt": receipt,
+                    **({"site": leg.get("site"), "sync_tag": ctx["sync_tag"]} if "sync_tag" in ctx else {}),
                 }
             )
     failed = sorted(
@@ -137,9 +138,10 @@ def summary(record: Mapping[str, Any]) -> str:
         sha = ((row.get("itest") or row.get("receipt") or {}).get("sha256") or "")[:16]
         itest = (row.get("itest") or {}).get("result", "—")
         receipt = row.get("receipt") or {}
+        unsynced = f" (not synced or tagged: {row['site']})" if receipt and row.get("sync_tag") is False else ""
         lines.append(
             f"| {row['leg_id']} | {row['state']} | {row['filename']} | `{sha}` | {itest} | "
-            f"{receipt.get('action', '—')} {receipt.get('url', '')} |"
+            f"{receipt.get('action', '—')} {receipt.get('url', '')}{unsynced} |"
         )
     if record.get("missing"):
         lines += ["", "**Partial — re-run failed jobs.** Missing:", *(f"- {m}" for m in record["missing"])]

@@ -1139,14 +1139,6 @@ def promote_cmd(
 
 
 @main.command("sync-tag", help="Sync and tag a release's HPC modules: a dry run (lock, check, print the commands).")
-@click.option("--site", "site_name", default="", help="Troika site; default: the one the legs name.")
-@click.option(
-    "--cluster-site",
-    "cluster_site",
-    default="",
-    help="The sites.yml site the module is on (e.g. ac-batch); default: --site. "
-    "A site it does not list, or lists without a cluster, is refused.",
-)
 @click.option("--troika-config", "troika_config", default=None, help="Path to troika config (default: packaged)")
 @click.option("--troika-user", "troika_user", default=None, help="Remote/scheduler user for troika")
 @click.option("--legs", "legs_json", required=True, help="The release gate's json output.")
@@ -1161,8 +1153,6 @@ def promote_cmd(
 )
 @_lock_options
 def sync_tag_cmd(
-    site_name: str,
-    cluster_site: str,
     troika_config: str | None,
     troika_user: str | None,
     legs_json: str,
@@ -1172,21 +1162,10 @@ def sync_tag_cmd(
     lock_timeout: int,
     lock_stale_minutes: int,
 ) -> None:
-    if not sync_tag.modules_of(legs_json, kind):
-        print(f"sync-tag: no {kind} legs; nothing to do")
-        return
-    site_name = site_name or sync_tag.site_of(legs_json, kind)
-    cluster_site = cluster_site or site_name
-    # Before connecting: refused for a site sites.yml does not place on a cluster, or one on ag.
-    if sync_tag.plan_of(legs_json, kind, cluster_site) is None:
-        print(f"sync-tag: the site of the {kind} legs has no sync or tag step; nothing to do")
-        return
-    site = load_site(site_name, config_path=troika_config, user=troika_user)
     sync_tag.run_sync_tag(
-        site._connection,
+        lambda name: load_site(name, config_path=troika_config, user=troika_user)._connection,
         legs_json=legs_json,
         kind=kind,
-        cluster_site=cluster_site,
         lock_root=lock_root,
         timeout=lock_timeout,
         stale_minutes=lock_stale_minutes,

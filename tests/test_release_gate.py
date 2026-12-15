@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -194,6 +195,30 @@ def test_an_hpc_root_in_production_is_refused(tmp_path: Path) -> None:
     write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG)
     with pytest.raises(ReleaseError, match="allow-production"):
         _gate(tmp_path, kinds=["release-hpc"], hpc_root="/usr/local/apps")
+
+
+@pytest.mark.parametrize("ref", ["refs/tags/2.5.0-rc1", "refs/heads/cd-rehearsal/x"])
+@pytest.mark.parametrize(
+    ("sites", "match"),
+    [
+        (["hpc-batch"], "site 'hpc-batch' has no cluster in sites.yml"),
+        (["aa-batch", "ac-batch"], "built on aa-batch and on ac-batch"),
+        (["ac-batch", "ag-batch", "lumi"], None),
+    ],
+)
+def test_hpc_sites_sync_tag_could_not_finish_are_refused(
+    tmp_path: Path, ref: str, sites: list[str], match: str | None
+) -> None:
+    """Before anything is built, and in a rehearsal too: promote would run, then sync-tag refuse."""
+    head, leg = HPC_LEG.split("\n\n", 1)
+    on = [leg.replace('site = "ac-batch"', f'site = "{s}"').replace("hpc-atos-gnu", f"hpc-{s}") for s in sites]
+    write_release_repo(tmp_path, leg=RPM_LEG + head + "\n\n" + "\n".join(on))
+    if match is None:
+        result = _gate(tmp_path, kinds=["release-hpc"], ref=ref)
+        assert [x["_release"]["sync_tag"] for x in result.legs["release-hpc"]] == [True, False, False]
+        return
+    with pytest.raises(ReleaseError, match=match):
+        _gate(tmp_path, kinds=["release-hpc"], ref=ref)
 
 
 # --- refusals ------------------------------------------------------------------------------------------------
@@ -639,6 +664,12 @@ def test_cli_refuses_standalone_options_without_the_flag(root: Path, monkeypatch
     )
     assert result.exit_code == 1
     assert "go with --standalone" in result.output
+
+
+def test_the_release_cli_needs_no_troika() -> None:
+    """troika is an extra: a package-only release, or a standalone gate, runs without it."""
+    script = "import sys; sys.modules['troika'] = None; import ci_infrastructure.release.__main__"
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 def test_workflow_path_from_the_ref() -> None:

@@ -13,9 +13,9 @@
 #                    For modulemgr: the cluster the site's nodes are on, checked against the
 #                    connection's hostname, and the clusters a module is synced to and tagged on.
 #                    Ported from reusable-workflows v2 (cd-actions/hpc-sync-tag/config/hpc.yml).
-#                    A site without `cluster` (hpc-batch lands on any) is refused, never treated
-#                    as aa-batch as v2 did, and nothing is synced from or to, or tagged on, ag
-#                    (sync_tag.FORBIDDEN_CLUSTERS), whatever this file says.
+#                    A site with sync-tag but no cluster (hpc-batch lands on any) takes no release:
+#                    the gate refuses it. Nothing is synced from or to, or tagged on, ag
+#                    (sites.FORBIDDEN_CLUSTERS), whatever this file says.
 #
 # OPEN: confirm the Atos sync and tag targets with the HPC admins before a real sync is enabled.
 # OPEN: lumi has no production-root yet.
@@ -25,5 +25,5 @@ sites:
   ab-batch: {<<: *atos, cluster: ab, sync: [aa, ac, ad], tag: [aa, ab, ac, ad]}
   ac-batch: {<<: *atos, cluster: ac, sync: [aa, ab, ad], tag: [aa, ab, ac, ad]}
   ad-batch: {<<: *atos, cluster: ad, sync: [aa, ab, ac], tag: [aa, ab, ac, ad]}
-  ag-batch: {<<: *atos, cluster: ag, sync: [], tag: [ag]}
+  ag-batch: {production-root: /usr/local/apps, cluster: ag}
   lumi: {}

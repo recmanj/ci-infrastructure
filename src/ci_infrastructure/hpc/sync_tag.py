@@ -9,16 +9,18 @@ are not safe to run concurrently, so every run, of any repo, takes the one lock
 ``<lock-root>/modulemgr`` (owner, heartbeat, stale recovery: ``transfer.remote_lock``), and
 ``<lock-root>/DISABLED`` stops them all.
 
-Which clusters a module is synced to and tagged on comes from ``sites.yml``, keyed by the
-*cluster site*: the troika site the module was built and promoted on, or the one ``--cluster-site``
-names. A site without ``sync-tag`` there (``lumi``) has no such step. Unlike v2 nothing is guessed:
+A release's legs are taken one site at a time, each over a connection to that site. Which clusters a
+module is synced to and tagged on is the site's entry in ``sites.yml``. A site without ``sync-tag``
+there (``lumi``, ``ag-batch``) has no such step: its legs are done after promote. Unlike v2 nothing
+is guessed:
 
-- a cluster site it does not list, or lists without a cluster (``hpc-batch``, which lands on any),
-  is refused, never treated as ``aa-batch``;
-- nothing is synced from or to, or tagged on, ``ag`` (:data:`FORBIDDEN_CLUSTERS`): a cluster site
-  on it, or a plan naming it, is refused;
+- :func:`sites.plans_for` refuses a site without a cluster (``hpc-batch``, which lands on any), never
+  treating it as ``aa-batch``, and legs on two clusters that sync to each other. The release gate
+  asks it too, so such a release is refused before it is built;
+- nothing is synced from or to, or tagged on, ``ag`` (:data:`sites.FORBIDDEN_CLUSTERS`): a site entry
+  naming it is refused;
 - under the lock the cluster the connection runs on is read from its ``hostname`` (``ac6-115.bullx``
-  is ``ac``; ``$EC_CLUSTER``, when set, must agree), and must be the cluster site's cluster.
+  is ``ac``; ``$EC_CLUSTER``, when set, must agree), and must be the site's cluster.
 
 Under the lock it then checks that each leg's prefix holds the release promote installed, and prints
 the commands it would run: sync each module (name, version) to the other clusters, and tag a release
@@ -42,15 +44,13 @@ from typing import Any, Final
 from .._errors import CIError
 from . import promote, release_tree, transfer
 from .site import resolve_remote_path
-from .sites import Site, site_named
+from .sites import FORBIDDEN_CLUSTERS, Plan, plans_for
 
 #: Rendered into the commands: never anything a shell reads specially.
 NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+/-]+$")
 TAG_RE: Final = re.compile(r"^[A-Za-z0-9._-]+$")
 SOFTWARE_SYNC: Final = "/home/deploy/software-sync/bin/software-sync"
 LOCK_NAME: Final = "modulemgr"
-#: Never synced from or to, nor tagged on.
-FORBIDDEN_CLUSTERS: Final = frozenset({"ag"})
 #: An Atos node: ``<cluster><n>-<n>[.domain]``, e.g. ``ac6-115.bullx``.
 HOST_RE: Final = re.compile(r"^([a-z]{2})[0-9]+-[0-9]+(?:\.|$)")
 
@@ -61,16 +61,6 @@ class Module:
     version: str
     tag: str
     legs: list[dict[str, Any]] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class Plan:
-    """Where a module built on ``cluster_site`` (cluster ``source``) is synced to and tagged on."""
-
-    cluster_site: str
-    source: str
-    sync: list[str]
-    tag_on: list[str]
 
 
 def _check(what: str, value: str, pattern: re.Pattern[str]) -> str:
@@ -96,58 +86,6 @@ def modules_of(legs_json: str | Mapping[str, Any], kind: str) -> list[Module]:
             raise CIError(f"legs of module {name}/{version} disagree on its tag: {m.tag!r} and {tag!r}")
         m.legs.append(ctx)
     return list(out.values())
-
-
-def plan_for(cluster_site: str, sites: Mapping[str, Site] | None = None) -> Plan | None:
-    """The cluster site's plan, or None for a site with no sync-tag step.
-
-    Refused for a site sites.yml does not list, one without a cluster, or one touching ``ag``.
-    """
-    site = site_named(cluster_site, sites)
-    if site.sync_tag is None:
-        return None
-    if site.cluster is None:
-        raise CIError(
-            f"sync-tag: cluster site {cluster_site!r} has no cluster in sites.yml, so which cluster the module "
-            "is on, and where it would be synced, is unknown; nothing is guessed. Build and promote on a site "
-            "with one, or name it with cluster-site"
-        )
-    source, sync, tag_on = site.cluster, list(site.sync), list(site.tag)
-    if source in FORBIDDEN_CLUSTERS:
-        raise CIError(f"sync-tag: cluster site {cluster_site!r} is on {source}: nothing is synced or tagged from it")
-    for what, targets in (("sync", sync), ("tag", tag_on)):
-        if bad := sorted(FORBIDDEN_CLUSTERS & set(targets)):
-            raise CIError(f"sync-tag: the {what} targets of {cluster_site!r} {targets} name {bad}: never touched")
-    return Plan(cluster_site=cluster_site, source=source, sync=sync, tag_on=tag_on)
-
-
-def plan_of(legs_json: str, kind: str, cluster_site: str, sites: Mapping[str, Site] | None = None) -> Plan | None:
-    """The plan to run, or None when no leg was built on a site with a sync-tag step.
-
-    Whether a step follows promote is the release site's policy, so a cluster site without one
-    cannot wave through a release built on a site that has one.
-    """
-    built_on = {str(leg.get("site") or "") for leg in _legs(legs_json, kind)}
-    if "" in built_on:
-        raise CIError(f"sync-tag: a leg of {kind} names no site")
-    need = sorted(s for s in built_on if site_named(s, sites).sync_tag is not None)
-    if not need:
-        return None
-    plan = plan_for(cluster_site, sites)
-    if plan is None:
-        raise CIError(
-            f"sync-tag: cluster site {cluster_site!r} has no sync or tag step, but the release was built on "
-            f"{', '.join(need)}, which has one: name a cluster site that does"
-        )
-    # The module is on the cluster it was built on: never synced from another, and never from ag.
-    for name in need:
-        cluster = site_named(name, sites).cluster
-        if cluster is not None and cluster != plan.source:
-            raise CIError(
-                f"sync-tag: the release was built on {name} (cluster {cluster}), but cluster site "
-                f"{cluster_site!r} is on {plan.source}: a module is synced from the cluster it is on"
-            )
-    return plan
 
 
 def commands(module: Module, plan: Plan) -> list[str]:
@@ -196,7 +134,7 @@ def check_cluster(conn: Any, plan: Plan, detect: Callable[[Any], str]) -> str:
         raise CIError(f"sync-tag: this connection runs on {on}: nothing is synced or tagged from it")
     if on != plan.source:
         raise CIError(
-            f"sync-tag: this connection runs on {on}, but cluster site {plan.cluster_site!r} is {plan.source}: "
+            f"sync-tag: this connection runs on {on}, but site {plan.site!r} is {plan.source}: "
             "the commands would sync another cluster's module tree"
         )
     return on
@@ -206,24 +144,17 @@ def sync_tag(
     conn: Any,
     *,
     modules: Sequence[Module],
-    cluster_site: str,
+    plan: Plan,
     lock_root: str,
     run_id: str,
     timeout: int = promote.DEFAULT_LOCK_TIMEOUT,
     stale_minutes: int = promote.DEFAULT_LOCK_STALE_MINUTES,
     poll: int = transfer.SHIP_LOCK_POLL_SECONDS,
     hold_seconds: int = 0,
-    sites: Mapping[str, Site] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     detect: Callable[[Any], str] = detect_cluster,
 ) -> list[str]:
     """Dry run: under the global lock, check the cluster and each promoted prefix, print the commands."""
-    if not modules:
-        print("sync-tag: no HPC module in this release; nothing to do")
-        return []
-    plan = plan_for(cluster_site, sites)
-    if plan is None:  # run_sync_tag decides that from the release's own site, before this
-        raise CIError(f"sync-tag: cluster site {cluster_site!r} has no sync or tag step")
     promote.check_kill_switch(conn, lock_root)
     planned: list[str] = []
     with transfer.remote_lock(
@@ -239,7 +170,7 @@ def sync_tag(
     ):
         promote.check_kill_switch(conn, lock_root)
         on = check_cluster(conn, plan, detect)
-        print(f"sync-tag: on cluster {on} (cluster site {plan.cluster_site})")
+        print(f"sync-tag: on cluster {on} (site {plan.site})")
         for module in modules:
             for ctx in module.legs:
                 prefix = resolve_remote_path(conn, str(ctx["prefix"]))
@@ -263,11 +194,10 @@ def sync_tag(
 
 
 def run_sync_tag(
-    conn: Any,
+    connect: Callable[[str], Any],
     *,
     legs_json: str,
     kind: str,
-    cluster_site: str,
     lock_root: str,
     timeout: int = promote.DEFAULT_LOCK_TIMEOUT,
     stale_minutes: int = promote.DEFAULT_LOCK_STALE_MINUTES,
@@ -276,35 +206,35 @@ def run_sync_tag(
     env: Mapping[str, str] | None = None,
     detect: Callable[[Any], str] = detect_cluster,
 ) -> list[str]:
-    modules = modules_of(legs_json, kind)
+    """Every site of the release in turn; ``connect`` gives the connection to one. The commands planned."""
+    modules = modules_of(legs_json, kind)  # all legs first: a module's legs agree across sites too
+    if not modules:
+        print(f"sync-tag: no {kind} legs; nothing to do")
+        return []
     if any(ctx.get("mode") == "rehearsal" for m in modules for ctx in m.legs):
         raise CIError("a rehearsal is never synced or tagged")
-    if modules and plan_of(legs_json, kind, cluster_site) is None:  # refuses before touching the cluster
-        print(f"sync-tag: the site of the {kind} legs has no sync or tag step; nothing to do")
-        return []
-    root = resolve_remote_path(conn, promote.check_lock_root(lock_root)) if modules else ""
-    return sync_tag(
-        conn,
-        modules=modules,
-        cluster_site=cluster_site,
-        lock_root=root,
-        run_id=promote.run_id_from_env(env),
-        timeout=timeout,
-        stale_minutes=stale_minutes,
-        hold_seconds=hold_seconds,
-        poll=poll,
-        detect=detect,
-    )
-
-
-def site_of(legs_json: str, kind: str) -> str:
-    """The one troika site the kind's legs name."""
-    sites = {str(leg.get("site") or "") for leg in _legs(legs_json, kind)}
-    if len(sites) != 1 or "" in sites:
-        raise CIError(f"the legs of {kind} name sites {sorted(sites)}: pass --site")
-    return sites.pop()
-
-
-def _legs(legs_json: str, kind: str) -> list[dict[str, Any]]:
-    data = json.loads(legs_json)
-    return list(((data or {}).get(kind) or {}).get("include") or [])
+    by_site: dict[str, list[dict[str, Any]]] = {}
+    for leg in json.loads(legs_json)[kind]["include"]:
+        if not (name := str(leg.get("site") or "")):
+            raise CIError(f"sync-tag: a leg of {kind} names no site")
+        by_site.setdefault(name, []).append(leg)
+    plans = plans_for(by_site)  # refuses before any cluster is touched
+    planned: list[str] = []
+    for name, plan in plans.items():
+        if plan is None:
+            print(f"sync-tag: site {name} has no sync or tag step; nothing to do there")
+            continue
+        conn = connect(name)
+        planned += sync_tag(
+            conn,
+            modules=modules_of({kind: {"include": by_site[name]}}, kind),
+            plan=plan,
+            lock_root=resolve_remote_path(conn, promote.check_lock_root(lock_root)),
+            run_id=promote.run_id_from_env(env),
+            timeout=timeout,
+            stale_minutes=stale_minutes,
+            hold_seconds=hold_seconds,
+            poll=poll,
+            detect=detect,
+        )
+    return planned

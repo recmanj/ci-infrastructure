@@ -35,20 +35,27 @@ def _on(cluster: str) -> Any:
     return lambda _conn: cluster
 
 
-def _run(tmp_path: Path, legs: str, *, cluster_site: str = "ac-batch", on: str = "ac", **kw: Any) -> list[str]:
+def _run(tmp_path: Path, legs: str, *, on: str = "ac", **kw: Any) -> list[str]:
     return sync_tag.run_sync_tag(
-        LocalConn(),
+        lambda _site: LocalConn(),
         legs_json=legs,
         kind="release-hpc",
-        cluster_site=cluster_site,
         lock_root=str(tmp_path / "locks"),
         detect=_on(on),
         **kw,
     )
 
 
-def _plan(site: str) -> sync_tag.Plan:
-    plan = sync_tag.plan_for(site)
+def _leg_on(tmp_path: Path, site: str) -> dict[str, Any]:
+    """A leg of one release, built on ``site``."""
+    leg = {**hpc_leg(tmp_path), "site": site}
+    ctx = leg["_release"]
+    leg["_release"] = {**ctx, "leg_id": f"hpc-{site}", "prefix": f"{ctx['prefix']}-{site}"}
+    return leg
+
+
+def _plan(site: str) -> sites.Plan:
+    plan = sites.plan_for(site)
     assert plan is not None
     return plan
 
@@ -64,7 +71,7 @@ def test_a_prerelease_is_synced_not_tagged_and_nothing_runs(tmp_path: Path, caps
         "modulemgr -v -f -m aa,ab,ad sync pkg",
     ]
     out = capsys.readouterr().out
-    assert "sync-tag: on cluster ac (cluster site ac-batch)" in out
+    assert "sync-tag: on cluster ac (site ac-batch)" in out
     assert "sync-tag (dry run, not run): pkg/2.5.0-rc1" in out
     assert not (tmp_path / "locks" / "modulemgr").exists()
 
@@ -79,7 +86,7 @@ def test_a_release_is_tagged_new(tmp_path: Path) -> None:
 def test_a_site_without_targets_only_syncs_locally() -> None:
     table = sites.parse_sites({"sites": {"x-batch": {"sync-tag": "modulemgr", "cluster": "ab"}}})
     module = sync_tag.Module(name="pkg", version="2.5.0", tag="new")
-    plan = sync_tag.plan_for("x-batch", table)
+    plan = sites.plan_for("x-batch", table)
     assert plan is not None
     assert sync_tag.commands(module, plan) == [
         "module load modulemgr",
@@ -89,74 +96,75 @@ def test_a_site_without_targets_only_syncs_locally() -> None:
 
 @pytest.mark.parametrize(
     ("site", "match"),
-    [("hpc-batch", "cluster site 'hpc-batch' has no cluster in sites.yml"), ("aa", "site 'aa' is not in sites.yml")],
+    [
+        ("hpc-batch", "site 'hpc-batch' has no cluster in sites.yml"),
+        ("aa", "site 'aa' is not in sites.yml"),
+        ("", "names no site"),
+    ],
 )
 def test_a_site_not_placed_on_a_cluster_is_refused_not_guessed(tmp_path: Path, site: str, match: str) -> None:
     """v2 treated such a site as aa-batch: rc5 planned `-m ab,ac,ad` for a module built on ac."""
-    leg = hpc_leg(tmp_path)
+    leg = _leg_on(tmp_path, site)
     _promoted(leg)
     with pytest.raises(CIError, match=match):
-        _run(tmp_path, _gate_json(leg), cluster_site=site)
+        _run(tmp_path, _gate_json(leg))
     assert not (tmp_path / "locks").exists()  # refused before the cluster is touched
 
 
-def test_a_site_without_a_sync_tag_step_has_nothing_to_do(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    leg = {**hpc_leg(tmp_path), "site": "lumi"}
-    _promoted(leg)
-    # Whatever cluster site is named: the release's own site decides.
-    for cluster_site in ("lumi", "ac-batch"):
-        assert _run(tmp_path, _gate_json(leg), cluster_site=cluster_site) == []
-        assert "has no sync or tag step; nothing to do" in capsys.readouterr().out
-    assert not (tmp_path / "locks").exists()
-
-
-def test_a_cluster_site_without_a_step_cannot_skip_a_release_that_needs_one(tmp_path: Path) -> None:
-    leg = hpc_leg(tmp_path)  # built on hpc-batch, an Atos site
-    _promoted(leg)
-    with pytest.raises(CIError, match="cluster site 'lumi' has no sync or tag step, but the release was built on"):
-        _run(tmp_path, _gate_json(leg), cluster_site="lumi")
-    result = CliRunner().invoke(orchestrate.main, ["sync-tag", "--legs", _gate_json(leg), "--cluster-site", "lumi"])
-    assert result.exit_code != 0 and "but the release was built on hpc-batch" in result.output
-    assert not (tmp_path / "locks").exists()
-
-
-@pytest.mark.parametrize(
-    ("built_on", "match"),
-    [
-        (["ag-batch"], r"built on ag-batch \(cluster ag\), but cluster site 'ac-batch' is on ac"),
-        (["ac-batch", "ag-batch"], r"built on ag-batch \(cluster ag\)"),
-        (["ab-batch"], r"built on ab-batch \(cluster ab\), but cluster site 'ac-batch' is on ac"),
-    ],
-)
-def test_a_release_is_synced_only_from_the_cluster_it_was_built_on(
-    tmp_path: Path, built_on: list[str], match: str
+@pytest.mark.parametrize("site", ["lumi", "ag-batch"])
+def test_a_site_without_a_sync_tag_step_has_nothing_to_do(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], site: str
 ) -> None:
-    """Naming another cluster site must not plan a sync of a module built on ag, or on another cluster."""
-    legs = [{**hpc_leg(tmp_path), "site": site} for site in built_on]
-    _promoted(legs[0])
-    with pytest.raises(CIError, match=match):
-        _run(tmp_path, _gate_json(*legs), cluster_site="ac-batch")
+    assert _run(tmp_path, _gate_json(_leg_on(tmp_path, site))) == []
+    assert f"site {site} has no sync or tag step; nothing to do there" in capsys.readouterr().out
     assert not (tmp_path / "locks").exists()
 
 
-def test_a_release_built_on_the_named_cluster_or_on_any_is_planned(tmp_path: Path) -> None:
-    for site in ("ac-batch", "hpc-batch"):
-        plan = sync_tag.plan_of(_gate_json({**hpc_leg(tmp_path / site), "site": site}), "release-hpc", "ac-batch")
-        assert plan is not None and plan.source == "ac"
+def test_each_site_is_handled_over_its_own_connection(tmp_path: Path) -> None:
+    """ac-batch is synced from ac; the lumi and ag legs are not looked for there, nor connected to."""
+    ac, lumi, ag = (_leg_on(tmp_path, site) for site in ("ac-batch", "lumi", "ag-batch"))
+    _promoted(ac)
+    connected: list[str] = []
+
+    def connect(site: str) -> LocalConn:
+        connected.append(site)
+        return LocalConn()
+
+    cmds = sync_tag.run_sync_tag(
+        connect,
+        legs_json=_gate_json(lumi, ac, ag),
+        kind="release-hpc",
+        lock_root=str(tmp_path / "locks"),
+        detect=_on("ac"),
+    )
+    assert connected == ["ac-batch"]
+    assert [c for c in cmds if "software-sync" in c] == [
+        "/home/deploy/software-sync/bin/software-sync -s local -t aa,ab,ad -p pkg"
+    ]
 
 
-def test_a_leg_without_a_site_is_refused(tmp_path: Path) -> None:
-    leg = {**hpc_leg(tmp_path), "site": ""}
-    with pytest.raises(CIError, match="names no site"):
-        _run(tmp_path, _gate_json(leg), cluster_site="ac-batch")
+def test_two_sites_that_do_not_sync_to_each_other_each_run(tmp_path: Path) -> None:
+    table = sites.parse_sites(
+        {"sites": {f"{c}-batch": {"sync-tag": "modulemgr", "cluster": c, "tag": [c]} for c in ("xa", "xb")}}
+    )
+    plans = sites.plans_for(["xb-batch", "xa-batch"], table)
+    assert [p.source for p in plans.values() if p is not None] == ["xa", "xb"]
 
 
-def test_a_cluster_site_on_ag_is_refused(tmp_path: Path) -> None:
-    leg = hpc_leg(tmp_path)
-    _promoted(leg)
-    with pytest.raises(CIError, match="'ag-batch' is on ag: nothing is synced or tagged from it"):
-        _run(tmp_path, _gate_json(leg), cluster_site="ag-batch", on="ag")
+def test_a_release_on_two_clusters_that_sync_to_each_other_is_refused(tmp_path: Path) -> None:
+    legs = [_leg_on(tmp_path, site) for site in ("aa-batch", "ac-batch")]
+    for leg in legs:
+        _promoted(leg)
+    with pytest.raises(CIError, match="built on aa-batch and on ac-batch, whose clusters sync to each other"):
+        _run(tmp_path, _gate_json(*legs))
     assert not (tmp_path / "locks").exists()
+
+
+def test_two_sites_sharing_a_sync_target_are_refused() -> None:
+    entry = {"sync-tag": "modulemgr", "sync": ["xc"]}
+    table = sites.parse_sites({"sites": {"a": {**entry, "cluster": "xa"}, "b": {**entry, "cluster": "xb"}}})
+    with pytest.raises(CIError, match="would overwrite the other"):
+        sites.plans_for(["a", "b"], table)
 
 
 @pytest.mark.parametrize(
@@ -169,19 +177,22 @@ def test_a_cluster_site_on_ag_is_refused(tmp_path: Path) -> None:
 def test_a_plan_targeting_ag_is_refused(sync: list[str], tag: list[str], match: str) -> None:
     entry = {"sync-tag": "modulemgr", "cluster": "aa", "sync": sync, "tag": tag}
     with pytest.raises(CIError, match=match):
-        sync_tag.plan_for("aa-batch", sites.parse_sites({"sites": {"aa-batch": entry}}))
+        sites.plan_for("aa-batch", sites.parse_sites({"sites": {"aa-batch": entry}}))
+
+
+def test_a_site_on_ag_with_a_sync_tag_step_is_refused() -> None:
+    table = sites.parse_sites({"sites": {"ag-batch": {"sync-tag": "modulemgr", "cluster": "ag"}}})
+    with pytest.raises(CIError, match="'ag-batch' is on ag: nothing is synced or tagged from it"):
+        sites.plan_for("ag-batch", table)
 
 
 def test_the_packaged_map_never_reaches_ag() -> None:
     seen = 0
+    assert sites.plan_for("ag-batch") is None
     for name, site in sites.load_sites().items():
         if site.sync_tag is None or site.cluster is None:
             continue
-        if site.cluster in sync_tag.FORBIDDEN_CLUSTERS:
-            with pytest.raises(CIError, match="nothing is synced or tagged from it"):
-                sync_tag.plan_for(name)
-            continue
-        plan = sync_tag.plan_for(name)
+        plan = sites.plan_for(name)
         assert plan is not None
         assert "ag" not in plan.sync + plan.tag_on + [plan.source]
         seen += 1
@@ -226,7 +237,7 @@ def test_a_connection_on_ag_is_refused_under_the_lock(tmp_path: Path) -> None:
 def test_a_connection_on_another_cluster_is_refused(tmp_path: Path) -> None:
     leg = hpc_leg(tmp_path)
     _promoted(leg)
-    with pytest.raises(CIError, match="runs on ab, but cluster site 'ac-batch' is ac"):
+    with pytest.raises(CIError, match="runs on ab, but site 'ac-batch' is ac"):
         _run(tmp_path, _gate_json(leg), on="ab")
 
 
@@ -240,10 +251,9 @@ def test_the_cluster_is_read_under_the_lock(tmp_path: Path) -> None:
         return "ac"
 
     sync_tag.run_sync_tag(
-        LocalConn(),
+        lambda _site: LocalConn(),
         legs_json=_gate_json(leg),
         kind="release-hpc",
-        cluster_site="ac-batch",
         lock_root=str(tmp_path / "locks"),
         detect=detect,
     )
@@ -304,19 +314,20 @@ def test_the_real_detector_refuses_a_machine_that_is_no_atos_node(tmp_path: Path
     _promoted(leg)
     with pytest.raises(CIError, match="cannot tell the cluster|EC_CLUSTER"):
         sync_tag.run_sync_tag(
-            LocalConn(),
+            lambda _site: LocalConn(),
             legs_json=_gate_json(leg),
             kind="release-hpc",
-            cluster_site="ac-batch",
             lock_root=str(tmp_path / "locks"),
         )
 
 
-def test_the_cli_refuses_an_unlisted_site_before_connecting(tmp_path: Path) -> None:
-    leg = hpc_leg(tmp_path)
-    result = CliRunner().invoke(orchestrate.main, ["sync-tag", "--legs", _gate_json(leg)])
+def test_the_cli_refuses_a_site_without_a_cluster_before_connecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(orchestrate, "load_site", lambda *a, **kw: pytest.fail("connected"))
+    result = CliRunner().invoke(orchestrate.main, ["sync-tag", "--legs", _gate_json(_leg_on(tmp_path, "hpc-batch"))])
     assert result.exit_code != 0
-    assert "cluster site 'hpc-batch' has no cluster in sites.yml" in result.output
+    assert "site 'hpc-batch' has no cluster in sites.yml" in result.output
 
 
 def test_a_module_not_promoted_is_refused(tmp_path: Path) -> None:
@@ -378,7 +389,7 @@ def test_hold_seconds_holds_the_lock(tmp_path: Path) -> None:
     sync_tag.sync_tag(
         LocalConn(),
         modules=sync_tag.modules_of(_gate_json(leg), "release-hpc"),
-        cluster_site="ac-batch",
+        plan=_plan("ac-batch"),
         lock_root=str(tmp_path / "locks"),
         run_id="1-1",
         hold_seconds=5,
@@ -421,11 +432,3 @@ def test_no_hpc_legs_is_nothing_to_do(tmp_path: Path) -> None:
     result = CliRunner().invoke(orchestrate.main, ["sync-tag", "--legs", '{"release-rpm": {"include": []}}'])
     assert result.exit_code == 0, result.output
     assert "nothing to do" in result.output
-
-
-def test_the_site_comes_from_the_legs(tmp_path: Path) -> None:
-    leg = hpc_leg(tmp_path)
-    assert sync_tag.site_of(_gate_json(leg), "release-hpc") == "hpc-batch"
-    other = {**leg, "site": "ab-batch"}
-    with pytest.raises(CIError, match="pass --site"):
-        sync_tag.site_of(_gate_json(leg, other), "release-hpc")
