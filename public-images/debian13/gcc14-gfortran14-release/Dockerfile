@@ -20,6 +20,7 @@ RUN apt-get update && apt-get install -y \
     libblas-dev \
     liblapack-dev \
     libeigen3-dev \
+    libnetcdf-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # libaec from source: Debian 13's is 1.1.3, below eckit's 1.1.4

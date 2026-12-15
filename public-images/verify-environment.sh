@@ -182,6 +182,7 @@ expect_release() {
 #include <bzlib.h>
 #include <libaec.h>
 #include <lz4.h>
+#include <netcdf.h>
 extern double ddot_(const int* n, const double* x, const int* incx, const double* y, const int* incy);
 extern void dgesv_(const int* n, const int* nrhs, double* a, const int* lda, int* ipiv, double* b,
                    const int* ldb, int* info);
@@ -194,17 +195,17 @@ int main(void) {
     strm.rsi = 1;
     if (aec_encode_init(&strm) != AEC_OK) return 1;
     aec_encode_end(&strm);
-    if (!BZ2_bzlibVersion() || LZ4_versionNumber() <= 0) return 1;
+    if (!BZ2_bzlibVersion() || LZ4_versionNumber() <= 0 || !nc_inq_libvers()) return 1;
     if (ddot_(&n, &x, &one, &y, &one) != 15.0) return 1;
     dgesv_(&n, &one, &a, &n, &ipiv, &b, &n, &info);
     return info != 0 || b != 2.0;
 }
 EOF
-  if ! out="$("$cc" "$omp_tmp/release.c" -o "$omp_tmp/release.bin" -laec -lbz2 -llz4 -llapack -lblas 2>&1)"; then
+  if ! out="$("$cc" "$omp_tmp/release.c" -o "$omp_tmp/release.bin" -laec -lbz2 -llz4 -lnetcdf -llapack -lblas 2>&1)"; then
     printf '%s\n' "$out" >&2
-    fail "$cc cannot build against libaec, bzip2, lz4, LAPACK and BLAS"
+    fail "$cc cannot build against libaec, bzip2, lz4, netCDF, LAPACK and BLAS"
   fi
-  "$omp_tmp/release.bin" || fail "the libaec/bzip2/lz4/LAPACK/BLAS program does not run"
+  "$omp_tmp/release.bin" || fail "the libaec/bzip2/lz4/netCDF/LAPACK/BLAS program does not run"
   # As eckit does: find_package(libaec 1.1.4), then libaec::aec into a shared library, which also
   # proves a static libaec is position-independent.
   mkdir "$omp_tmp/aec"
@@ -225,7 +226,7 @@ EOF
     fail "find_package(libaec $MIN_LIBAEC) and libaec::aec do not build a shared library with $cc"
   fi
   { read -r aec_version; read -r aec_type; } <"$omp_tmp/aec/build/aec-probe.txt"
-  # build-libaec.sh installs only the static library.
+  # build-libaec.sh installs only the static library; netCDF's headers bring the distribution's libaec too.
   if [ -f /usr/local/include/libaec.h ] && [ "$aec_type" != STATIC_LIBRARY ]; then
     fail "libaec::aec is a $aec_type, not the static library build-libaec.sh installs"
   fi
@@ -238,7 +239,7 @@ EOF
     fail "$cxx cannot build against Eigen ($eigen_flags)"
   fi
   "$omp_tmp/eigen.bin" || fail "the Eigen program does not run"
-  echo "release libraries: libaec $aec_version ($aec_type), bzip2, lz4, LAPACK/BLAS, Eigen (${eigen_flags})"
+  echo "release libraries: libaec $aec_version ($aec_type), bzip2, lz4, netCDF, LAPACK/BLAS, Eigen (${eigen_flags})"
   # The packager, so a release build installs nothing at run time.
   if command -v dnf >/dev/null; then
     command -v rpmbuild >/dev/null || fail "rpmbuild is not on PATH"

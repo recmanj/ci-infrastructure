@@ -42,10 +42,11 @@ The private images live in [ecmwf/ci-container-images](https://github.com/ecmwf/
 
 `<platform>/gcc<N>-gfortran<N>-release` adds what a release build (CD v3) links and packages
 with, so nothing is installed at build time: the platform's packager (`rpm-build`, or `dpkg-dev`
-and `file`) and libaec, bzip2, lz4, BLAS/LAPACK and Eigen with headers. Versions are the
+and `file`) and libaec, bzip2, lz4, netCDF, BLAS/LAPACK and Eigen with headers. Versions are the
 distribution's, except libaec: where that is below eckit's 1.1.4 or broken,
 [`build-libaec.sh`](build-libaec.sh) builds a pinned libaec from source, static only, into
-`/usr/local`, so packages embed it. A library a project needs is added to every release image in
+`/usr/local`, so packages embed it. CMake finds that one first; the distribution's is there as well,
+because netCDF's HDF5 needs it. A library a project needs is added to every release image in
 one change. Release builds use `:latest` and record `CI_IMAGE_TAG`, since cleanup keeps only the
 two newest tags.
 

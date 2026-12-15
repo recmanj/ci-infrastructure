@@ -5,14 +5,16 @@
 FROM eccr.ecmwf.int/public-ci-images/rocky8-base:latest
 
 # gcc8-gfortran8, plus what release builds link and package with (README "Release images").
-# PowerTools (on in the base) has BLAS/LAPACK and Eigen.
-RUN dnf -y install gcc gcc-c++ gcc-gfortran \
+# PowerTools (on in the base) has BLAS/LAPACK and Eigen; EPEL has netCDF.
+RUN dnf -y install epel-release \
+ && dnf -y install gcc gcc-c++ gcc-gfortran \
     rpm-build \
     bzip2-devel \
     lz4-devel \
     blas-devel \
     lapack-devel \
     eigen3-devel \
+    netcdf-devel \
  && dnf clean all && rm -rf /var/cache/dnf
 
 RUN for t in gcc g++ gfortran cpp; do \

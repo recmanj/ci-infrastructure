@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y \
     libblas-dev \
     liblapack-dev \
     libeigen3-dev \
+    libnetcdf-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # libaec from source: Debian 11's is 1.0.4, below eckit's 1.1.4

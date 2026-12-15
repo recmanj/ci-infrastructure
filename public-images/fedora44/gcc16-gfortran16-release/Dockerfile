@@ -14,6 +14,7 @@ RUN dnf -y install gcc gcc-c++ gcc-gfortran \
     blas-devel \
     lapack-devel \
     eigen3-devel \
+    netcdf-devel \
  && dnf clean all && rm -rf /var/cache/dnf
 
 RUN for t in gcc g++ gfortran cpp; do \
