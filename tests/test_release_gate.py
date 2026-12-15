@@ -357,7 +357,7 @@ def test_a_manifest_in_a_subdirectory_is_no_release(root: Path, monkeypatch: pyt
     monkeypatch.setenv("GITHUB_WORKSPACE", str(root.parent))
     args = ["--manifest", str(root / ".ci" / "manifest.toml"), "--kinds", "release-rpm"]
     result = CliRunner().invoke(gate.main, args)
-    assert result.exit_code == 1 and "is not the .ci/manifest.toml of the checkout" in result.output
+    assert result.exit_code == 1 and "is not in the .ci directory of the checkout" in result.output
     nested = root / "component"
     write_release_repo(nested)
     _git(root, "init", "-q")

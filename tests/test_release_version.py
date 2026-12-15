@@ -230,7 +230,10 @@ def test_a_bundles_version_is_in_bundle_yml(tmp_path: Path) -> None:
     assert read_project_version(tmp_path, bundle=True) == "2026.10.1.0"
     assert read_project_version(tmp_path) == "9.9.9"
     (tmp_path / "VERSION").write_text("1.2.3\n")
-    assert read_project_version(tmp_path, bundle=True) == "1.2.3"
+    with pytest.raises(ReleaseError, match="VERSION says 1.2.3, bundle.yml 2026.10.1.0"):
+        read_project_version(tmp_path, bundle=True)
+    (tmp_path / "VERSION").write_text("2026.10.1.0\n")
+    assert read_project_version(tmp_path, bundle=True) == "2026.10.1.0"
 
 
 @pytest.mark.parametrize("text", ["name: x\n", "version: 2.5\n", "[]\n", ""])

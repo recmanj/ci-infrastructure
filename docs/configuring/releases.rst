@@ -319,8 +319,10 @@ an HPC module from ``samples/cd/cd-bundle.yml``. The gate resolves every project
 commits are in the provenance and in each leg's job key, and every job of the run builds them, re-runs
 included. One job, ``bundle-sources``, checks them out and lets ``ecbundle-create`` write the
 ``CMakeLists.txt`` over them. From there the bundle is one CMake project, built as any other HPC module.
+When the gate itself runs again ("Re-run all jobs") it resolves branches anew: promote then refuses
+to add legs to a version that has legs of other commits. "Re-run failed jobs" keeps the commits.
 
-- The version is the ``VERSION`` file's, else ``bundle.yml``'s. With ``version-parts = 4``
+- The version is ``bundle.yml``'s, and a ``VERSION`` file may not say another. With ``version-parts = 4``
   a part may be zero-padded (``2026.07.0.0``).
 - The repo's ``CMakePresets.json`` goes beside the generated ``CMakeLists.txt``: a leg's ``options``
   names one of its presets, as elsewhere.

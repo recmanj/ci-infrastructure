@@ -115,7 +115,9 @@ def _git_env() -> dict[str, str]:
 
 
 def _ls_remote(url: str, refs: Sequence[str]) -> dict[str, str]:
-    done = subprocess.run(["git", "ls-remote", url, *refs], capture_output=True, text=True, env=_git_env(), check=False)
+    # Outside the checkout, whose own .git/config git would read.
+    command = ["git", "ls-remote", url, *refs]
+    done = subprocess.run(command, capture_output=True, text=True, env=_git_env(), cwd="/", check=False)
     if done.returncode != 0:
         raise ReleaseError(f"cannot read {url}: {done.stderr.strip()}")
     pairs = (line.split("\t", 1) for line in done.stdout.splitlines() if "\t" in line)

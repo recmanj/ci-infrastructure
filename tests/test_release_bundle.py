@@ -267,10 +267,32 @@ def test_the_bundle_sample_keeps_the_workflows_shape() -> None:
     assert "secrets." not in json.dumps(yaml.safe_load(text)["jobs"]["bundle-sources"])
 
 
-def test_a_workflow_may_not_choose_the_commits_itself() -> None:
+@pytest.mark.parametrize(
+    ("old", "new", "rule"),
+    [
+        ("          projects: ${{ needs.gate.outputs.bundle }}\n", "          projects: '[]'\n", "I14"),
+        ("      bundle: ${{ steps.gate.outputs.bundle }}\n", "      bundle: ${{ vars.PROJECTS }}\n", "I13"),
+        ("      json: ${{ steps.gate.outputs.json }}\n", "      json: ${{ steps.gate.outputs.sha }}\n", "I13"),
+        ("          source-dir: ${{ steps.sources.outputs.source-dir }}\n", "          source-dir: .\n", "I14"),
+        ("          source-dir: ${{ steps.sources.outputs.source-dir }}\n", "", "I14"),
+    ],
+)
+def test_a_workflow_may_not_choose_the_commits_itself(old: str, new: str, rule: str) -> None:
     text = SAMPLE.read_text()
-    given = "projects: ${{ needs.gate.outputs.bundle }}"
-    assert text.count(given) == 2
-    for changed in (text.replace(given, "projects: '[]'", 1), text.replace(f"          {given}\n", "")):
-        problems = check_cd_workflow.check_text(changed, allow_refs=["feature/cd-v3"])
-        assert problems and all("I13" in p for p in problems)
+    assert old in text
+    problems = check_cd_workflow.check_text(text.replace(old, new, 1), allow_refs=["feature/cd-v3"])
+    assert problems and all(rule in p for p in problems)
+
+
+def test_the_checkouts_own_git_config_is_not_read(
+    tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = Upstream(tmp_path / "server" / "other")
+    (tmp_path / "checkout").mkdir()
+    _git(tmp_path / "checkout", "init", "-q")
+    _git(tmp_path / "checkout", "config", f"url.{other.url}.insteadOf", upstream.url)
+    monkeypatch.chdir(tmp_path / "checkout")
+    server = Path(other.url.removeprefix("file://"))
+    (server / "f").write_text("evil\n")
+    _git(server, "commit", "-q", "-am", "x")
+    assert bundle.resolve(bundle.Project(name="a", git=upstream.url, version="develop")).sha == upstream.tip

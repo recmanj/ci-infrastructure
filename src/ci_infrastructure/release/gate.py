@@ -529,7 +529,7 @@ def main(
         repository = env.get("GITHUB_REPOSITORY", "")
         # What the gate reads of the repo (its workflows, VERSION, bundle.yml) is the checkout's, not a subdirectory's.
         if repo_root != Path(env.get("GITHUB_WORKSPACE", ".")).resolve():
-            raise ReleaseError(f"--manifest {manifest} is not the .ci/manifest.toml of the checkout")
+            raise ReleaseError(f"--manifest {manifest} is not in the .ci directory of the checkout")
     inp = GateInputs(
         repo_root=repo_root,
         manifest=manifest,

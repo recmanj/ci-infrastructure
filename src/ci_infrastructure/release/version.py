@@ -109,19 +109,22 @@ def parse_tag(tag: str, *, prefix: str = "", parts: int = 3) -> ReleaseVersion:
 
 
 def read_project_version(repo_root: Path, *, bundle: bool = False) -> str:
-    """``VERSION``, stripped; else a bundle's is in bundle.yml, another repo's in CMakeLists.txt's ``project(...)``."""
+    """A bundle's is in bundle.yml; another repo's in ``VERSION``, else in CMakeLists.txt's ``project(...)``."""
     version_file = repo_root / "VERSION"
-    if version_file.is_file():
-        version = version_file.read_text().strip()
-        if not version:
-            raise ReleaseError(f"{version_file} is empty")
-        return version
+    stated = version_file.read_text().strip() if version_file.is_file() else None
+    if stated == "":
+        raise ReleaseError(f"{version_file} is empty")
     if bundle:
         data = yaml.safe_load((repo_root / "bundle.yml").read_text())
         bundle_version = data.get("version") if isinstance(data, dict) else None
         if not isinstance(bundle_version, str):
             raise ReleaseError(f"bundle.yml has version {bundle_version!r}; it is a string such as 2026.10.1.0")
+        # ecbundle writes this one into the CMake project.
+        if stated not in (None, bundle_version):
+            raise ReleaseError(f"VERSION says {stated}, bundle.yml {bundle_version}: a bundle has one version")
         return bundle_version
+    if stated is not None:
+        return stated
     cmakelists = repo_root / "CMakeLists.txt"
     if cmakelists.is_file() and (m := _CMAKE_PROJECT_VERSION_RE.search(cmakelists.read_text())):
         return m.group(1)
