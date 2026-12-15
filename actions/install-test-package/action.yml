@@ -25,7 +25,7 @@ inputs:
     description: 'The install prefix (_release.prefix).'
     required: true
   smoke-command:
-    description: 'The leg''s install-test-command, run with bash after the install.'
+    description: 'The leg''s install-test-command, run with bash -euo pipefail after the install, as on HPC.'
     required: true
   leg-id:
     description: 'The leg id (_release.leg_id), naming the receipt.'
@@ -236,7 +236,7 @@ runs:
         echo "--- no build paths in the installed tree"
         ci_release_check_leaks "$PREFIX" || failed=1
         echo "--- smoke command: $SMOKE_COMMAND"
-        env -u LD_LIBRARY_PATH bash -c "$SMOKE_COMMAND" || failed=1
+        env -u LD_LIBRARY_PATH bash -euo pipefail -c "$SMOKE_COMMAND" || failed=1
         if [ "$failed" -ne 0 ]; then
           echo "::error::install test of $FILENAME failed; see above" >&2
           exit 1

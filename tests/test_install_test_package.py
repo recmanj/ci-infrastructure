@@ -275,6 +275,11 @@ def test_a_package_without_an_installed_file_is_refused(tmp_path: Path, files: s
     assert result.returncode != 0 and f"{FILENAME} installed no file" in result.stderr
 
 
+def test_every_line_of_the_smoke_command_must_pass(tmp_path: Path) -> None:
+    result = _run({**_setup(tmp_path), "SMOKE_COMMAND": "false\ntrue"}, tmp_path)
+    assert result.returncode != 0 and not list((tmp_path / "itest").glob("*.json"))
+
+
 def test_only_rpms_and_debs(tmp_path: Path) -> None:
     env = _setup(tmp_path)
     env["FILENAME"] = "pkg.tar.gz"
