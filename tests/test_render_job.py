@@ -10,11 +10,14 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 from conftest import write_repo
 from release_fixtures import HPC_LEG, RPM_LEG, write_release_repo
 
-from ci_infrastructure.render_job import main
+from ci_infrastructure._errors import CIError
+from ci_infrastructure.generate_downstream_ci import parse_manifest
+from ci_infrastructure.render_job import job_title, main, select_leg
 
 _MANIFEST = """
     [[matrix.build.include]]
@@ -190,3 +193,31 @@ def test_release_refuses_a_recipe_owning_a_release_block(tmp_path: Path) -> None
     for title in (_RELEASE_LEG_TITLE, "release-hpc (hpc-atos-gnu, g++-8, release)"):
         out = _fails("--manifest", str(m), "--leg", title, "--release", "prerelease", "--tag", "2.5.0-rc1")
         assert "release-owned block(s) 'install' in " in out and "; 'verify' in " in out
+
+
+def test_release_legs_that_differ_by_package_have_their_own_titles(tmp_path: Path) -> None:
+    ui = RPM_LEG.replace('channel = "rpm"\n', 'channel = "rpm"\npackage-name = "pkg-ui"\n')
+    m = parse_manifest(write_release_repo(tmp_path, leg=RPM_LEG + ui))
+    server, client = (job_title(m, "release-rpm", leg) for leg in m.matrices["release-rpm"].legs)
+    assert client == f"{server.removesuffix(')')}, pkg-ui)"
+    assert "package-name" not in select_leg(m, server)[1]
+    assert select_leg(m, client)[1]["package-name"] == "pkg-ui"
+
+
+def test_a_package_name_is_in_a_title_once(tmp_path: Path) -> None:
+    named = [
+        RPM_LEG.replace('channel = "rpm"\n', f'channel = "rpm"\npackage-name = "{n}"\n') for n in ("pkg-a", "pkg-b")
+    ]
+    for legs, names in ((named, ["pkg-a", "pkg-b"]), ([named[0], RPM_LEG], ["pkg-a", None])):
+        m = parse_manifest(write_release_repo(tmp_path / str(names[1]), leg="".join(legs)))
+        for leg, name in zip(m.matrices["release-rpm"].legs, names, strict=True):
+            title = job_title(m, "release-rpm", leg)
+            assert title == "pkg/release-rpm (rocky-9, g++-11, release" + (f", {name})" if name else ")")
+
+
+def test_two_legs_of_one_title_are_not_chosen_between(tmp_path: Path) -> None:
+    twin = RPM_LEG.replace('nexus-target = "rocky-9"', 'nexus-target = "rocky-9"\ntime = "1"')
+    m = parse_manifest(write_release_repo(tmp_path, leg=RPM_LEG + twin))
+    title = job_title(m, "release-rpm", m.matrices["release-rpm"].legs[0])
+    with pytest.raises(CIError, match="2 legs are titled"):
+        select_leg(m, title)

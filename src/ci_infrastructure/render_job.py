@@ -40,17 +40,26 @@ _ENV_DEFAULTS: Final[Mapping[str, str]] = {
 
 def job_title(m: Manifest, kind: str, leg: Mapping[str, Any]) -> str:
     """As in the Actions UI, e.g. ``cxxmath/build (clang++-18, Release)``."""
-    suffix = job_names.name_suffix(leg, m.matrices[kind].legs, m.compiler_inputs)
+    all_legs = m.matrices[kind].legs
+    if not is_release_kind(kind):
+        return f"{m.package_name}/{kind} ({job_names.name_suffix(leg, all_legs, m.compiler_inputs)})"
+    # A release leg's own package goes last, whatever else tells the legs apart.
+    bare = [{k: v for k, v in x.items() if k != "package-name"} for x in (leg, *all_legs)]
+    suffix = job_names.name_suffix(bare[0], bare[1:], m.compiler_inputs)
+    if "package-name" in leg:
+        suffix += f", {leg['package-name']}"
     return f"{m.package_name}/{kind} ({suffix})"
 
 
 def select_leg(m: Manifest, wanted: str) -> tuple[str, dict[str, Any]]:
     """By full title, or without the ``<package>/`` prefix."""
-    titles = {job_title(m, kind, leg): (kind, leg) for kind, mk in m.matrices.items() for leg in mk.legs}
-    for title, hit in titles.items():
-        if wanted in (title, title.removeprefix(f"{m.package_name}/")):
-            return hit
-    raise CIError(f"no leg titled {wanted!r} in {m.path}; one of:\n  " + "\n  ".join(titles))
+    titled = [(job_title(m, kind, leg), kind, leg) for kind, mk in m.matrices.items() for leg in mk.legs]
+    hits = [(k, leg) for title, k, leg in titled if wanted in (title, title.removeprefix(f"{m.package_name}/"))]
+    if len(hits) > 1:
+        raise CIError(f"{len(hits)} legs are titled {wanted!r} in {m.path}: their titles must differ")
+    if hits:
+        return hits[0]
+    raise CIError(f"no leg titled {wanted!r} in {m.path}; one of:\n  " + "\n  ".join(t for t, _, _ in titled))
 
 
 def render(
