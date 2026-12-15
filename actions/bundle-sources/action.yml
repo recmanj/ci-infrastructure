@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Fetch a bundle's sources (CD v3, experimental)
+description: >
+  Check out every project of the repo's bundle.yml at one commit, let ecbundle-create write the
+  CMakeLists.txt over them, and pack the tree as one CMake project, with bundle-lock.json naming the
+  commits. One job does it for every leg of the release. A release takes tags and commits only; a
+  nightly or rehearsal may follow a branch. See docs/configuring/releases.rst.
+
+inputs:
+  mode:
+    description: 'The gate''s mode output.'
+    required: true
+
+outputs:
+  path:
+    description: 'The directory to upload as the artifact bundle-sources.'
+    value: ${{ steps.fetch.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - uses: ecmwf/ci-infrastructure/actions/_ensure-python-ci-infrastructure@feature/cd-v3
+
+    - id: fetch
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/bundle-sources"
+        rm -rf "$out"
+        "$CI_INFRASTRUCTURE_PYTHON" -I -u -m ci_infrastructure.release bundle-sources \
+          --repo-root "$GITHUB_WORKSPACE" --mode "$MODE" --out "$out"
+        echo "path=$out" >> "$GITHUB_OUTPUT"

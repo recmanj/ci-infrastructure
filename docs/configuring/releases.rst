@@ -309,6 +309,24 @@ It releases ``HEAD`` of the manifest's clone, which must have no uncommitted cha
 repository URL of every rpm or deb leg's ``nexus-target``. Checks 5, 6 and 8 need a workflow run and are skipped, and the
 provenance records ``"standalone": true``. Inside GitHub Actions ``--standalone`` is refused.
 
+Bundles
+~~~~~~~
+
+A repo with a ``bundle.yml`` (`ecbundle <https://github.com/ecmwf/ecbundle>`_) is released as an HPC
+module from ``samples/cd/cd-bundle.yml``. One job, ``bundle-sources``, checks out every project at one
+commit and lets ``ecbundle-create`` write the ``CMakeLists.txt`` over them. From there the bundle is
+one CMake project: every leg builds that artifact as any other HPC module is built, so no two legs see
+different states of a branch. ``bundle-lock.json`` names the commits and joins the release record.
+
+- The repo's version is ``bundle.yml``'s, unless it has a ``VERSION`` file. With ``version-parts = 4``
+  a part may be zero-padded (``2026.07.0.0``).
+- The repo's ``CMakePresets.json`` goes beside the generated ``CMakeLists.txt``: a leg's ``options``
+  names one of its presets, as elsewhere.
+- A release takes each project at a tag or a commit, and is refused when one follows a branch. A
+  nightly or a rehearsal may.
+- Projects come from ``https://github.com/<owner>/<repo>``, anonymously. A project in ECMWF's
+  Bitbucket is refused for now: CD v3 has no account to read it. So are ``data`` and ``dir`` entries.
+
 Nightlies
 ~~~~~~~~~
 

@@ -24,12 +24,16 @@ import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import click
 
 from . import ReleaseError
+from .bundle import LOCK_NAME as BUNDLE_LOCK
 from .legs import STATE_ALREADY_PUBLISHED
+
+#: The artifact a workflow uploads bundle-sources' output as.
+BUNDLE_ARTIFACT: Final = "bundle-sources"
 
 
 def _load(path: Path) -> dict[str, Any] | None:
@@ -110,6 +114,9 @@ def build_record(
                     **({"site": leg.get("site"), "sync_tag": ctx["sync_tag"]} if "sync_tag" in ctx else {}),
                 }
             )
+    bundle = _find(artifacts, BUNDLE_ARTIFACT, BUNDLE_LOCK) if provenance.get("bundle") else None
+    if provenance.get("bundle") and bundle is None:
+        missing.append(f"the bundle's commits ({BUNDLE_LOCK})")
     failed = sorted(
         name for name, need in (needs or {}).items() if (need or {}).get("result") not in ("success", "skipped")
     )
@@ -119,6 +126,7 @@ def build_record(
         "status": "partial" if missing else "complete",
         "missing": missing,
         "provenance": dict(provenance),
+        **({"bundle": bundle} if bundle is not None else {}),
         "legs": rows,
     }
     return record, missing

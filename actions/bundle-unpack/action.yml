@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Unpack a bundle's sources (CD v3, experimental)
+description: >
+  Check and unpack what bundle-sources packed, outside the workspace, and output the directory for
+  build-on-hpc's source-dir. See docs/configuring/releases.rst.
+
+inputs:
+  artifact-dir:
+    description: 'Where the artifact bundle-sources was downloaded to.'
+    required: true
+
+outputs:
+  source-dir:
+    description: 'The bundle as one CMake project.'
+    value: ${{ steps.unpack.outputs.source-dir }}
+
+runs:
+  using: composite
+  steps:
+    - uses: ecmwf/ci-infrastructure/actions/_ensure-python-ci-infrastructure@feature/cd-v3
+
+    - id: unpack
+      shell: bash
+      env:
+        ARTIFACT_DIR: ${{ inputs.artifact-dir }}
+      run: |
+        set -euo pipefail
+        dest="$RUNNER_TEMP/bundle-source"
+        rm -rf "$dest"
+        "$CI_INFRASTRUCTURE_PYTHON" -I -u -m ci_infrastructure.release bundle-unpack \
+          --artifact "$ARTIFACT_DIR" --dest "$dest"

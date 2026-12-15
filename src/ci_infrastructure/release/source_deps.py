@@ -49,21 +49,27 @@ def validate(deps: Any) -> list[dict[str, str]]:
     return out
 
 
+def fetch_commit(url: str, sha: str, dest: Path, *, tag: str | None = None) -> None:
+    """``url`` at exactly ``sha``, without history, in the new directory ``dest``; ``tag`` names it for git describe."""
+    if dest.exists():
+        raise ReleaseError(f"{dest} exists already; sources go into a fresh directory")
+    dest.mkdir(parents=True)
+    _git(["init", "-q"], dest)
+    _git(["remote", "add", "origin", url], dest)
+    _git(["fetch", "-q", "--depth", "1", "origin", sha], dest)
+    _git(["checkout", "-q", "--detach", "FETCH_HEAD"], dest)
+    if (head := _git(["rev-parse", "HEAD"], dest)) != sha:
+        raise ReleaseError(f"{url}: checked out {head}, expected {sha}")
+    if tag is not None:
+        _git(["tag", tag], dest)
+
+
 def fetch(deps: Sequence[dict[str, str]], root: Path, *, server: str = "https://github.com") -> list[Path]:
     paths = []
     for d in deps:
         dest = root / d["package"]
-        if dest.exists():
-            raise ReleaseError(f"{dest} exists already; source deps go into a fresh directory")
-        dest.mkdir(parents=True)
-        _git(["init", "-q"], dest)
-        _git(["remote", "add", "origin", f"{server}/{d['repo']}.git"], dest)
-        _git(["fetch", "-q", "--depth", "1", "origin", d["sha"]], dest)
-        _git(["checkout", "-q", "--detach", "FETCH_HEAD"], dest)
-        head = _git(["rev-parse", "HEAD"], dest)
-        if head != d["sha"]:
-            raise ReleaseError(f"{d['repo']}: checked out {head}, expected {d['sha']}")
-        print(f"{d['repo']} ({d['package']}) at {head} -> {dest}")
+        fetch_commit(f"{server}/{d['repo']}.git", d["sha"], dest)
+        print(f"{d['repo']} ({d['package']}) at {d['sha']} -> {dest}")
         paths.append(dest)
     return paths
 

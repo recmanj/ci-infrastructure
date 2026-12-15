@@ -197,3 +197,16 @@ def test_a_leg_whose_site_has_no_sync_tag_step_says_so(tmp_path: Path) -> None:
     leg["_release"]["sync_tag"] = True
     rec, _ = record.build_record(provenance=_PROV, legs_by_kind=by_kind, artifacts=tmp_path, publish=True)
     assert "not synced" not in record.summary(rec)
+
+
+def test_a_bundles_release_records_its_commits(tmp_path: Path) -> None:
+    prov = {**_PROV, "bundle": True}
+    arts = _artifacts(tmp_path)
+    _, missing = record.build_record(provenance=prov, legs_by_kind=_legs(), artifacts=arts, publish=True)
+    assert missing == ["the bundle's commits (bundle-lock.json)"]
+    lock = {"projects": [{"name": "eckit", "sha": SHA}]}
+    _write(tmp_path, "bundle-sources", "bundle-lock.json", lock)
+    rec, missing = record.build_record(provenance=prov, legs_by_kind=_legs(), artifacts=arts, publish=True)
+    assert (rec["bundle"], missing) == (lock, [])
+    rec, _ = record.build_record(provenance=_PROV, legs_by_kind=_legs(), artifacts=arts, publish=True)
+    assert "bundle" not in rec

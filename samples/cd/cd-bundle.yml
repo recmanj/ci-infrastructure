@@ -1,0 +1,237 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# CD v3 (experimental): a release workflow for a bundle (a repo with a bundle.yml) released as an HPC
+# module; see "Bundles" in docs/configuring/releases.rst. It is cd.yml's HPC half plus bundle-sources,
+# which fetches every project once for all legs, and a nightly schedule. Copy it to
+# .github/workflows/cd-v3.yml and keep its shape: check-cd-workflow enforces it.
+#
+# - A pushed tag with -rcN installs the modules into a dry-run root ($SCRATCH/cd-v3-dry-run).
+# - The schedule makes a nightly of the default branch, under $SCRATCH/cd-v3-nightly.
+# - A cd-rehearsal/<name> branch, or a pull request labelled approved-for-cd, only builds and tests.
+
+name: cd-v3
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+.[0-9]+-[rR][cC][0-9]+']
+    branches: ['cd-rehearsal/**']
+  pull_request:
+    types: [labeled]
+  schedule:
+    - cron: '0 23 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-v3-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci-approval:
+    # A push deleting a branch or tag is skipped here (the gate would refuse it anyway).
+    if: (github.event_name != 'pull_request' || github.event.label.name == 'approved-for-cd') && !github.event.deleted
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: ecmwf/ci-infrastructure/actions/require-ci-approval@feature/cd-v3
+
+  gate:
+    needs: [ci-approval]
+    runs-on: arc-runner-normal
+    container:
+      image: eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mode: ${{ steps.gate.outputs.mode }}
+      publish: ${{ steps.gate.outputs.publish }}
+      sha: ${{ steps.gate.outputs.sha }}
+      tag: ${{ steps.gate.outputs.tag }}
+      json: ${{ steps.gate.outputs.json }}
+      source-deps: ${{ steps.gate.outputs.source-deps }}
+      provenance: ${{ steps.gate.outputs.provenance }}
+    steps:
+      # The tagged commit, the rehearsal branch's commit, or the pull request's merge commit.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: gate
+        uses: ecmwf/ci-infrastructure/actions/release-gate@feature/cd-v3
+        env:
+          CD_KILL_SWITCH: ${{ vars.CD_KILL_SWITCH }}
+          CD_KILL_SWITCH_REASON: ${{ vars.CD_KILL_SWITCH_REASON }}
+        with:
+          kinds: release-hpc
+          ci-wait-seconds: ${{ vars.ARTIFACT_WAIT_TIMEOUT || '7200' }}
+          allow-ref: feature/cd-v3
+
+  # Every project of bundle.yml at one commit, as one CMake project: all legs build this artifact.
+  bundle-sources:
+    needs: [ci-approval, gate]
+    runs-on: arc-runner-normal
+    container:
+      image: eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - id: sources
+        uses: ecmwf/ci-infrastructure/actions/bundle-sources@feature/cd-v3
+        with:
+          mode: ${{ needs.gate.outputs.mode }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: bundle-sources
+          path: ${{ steps.sources.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # The HPC module: built, tested and install-tested (a fresh unpack, modules purged and reloaded,
+  # no LD_LIBRARY_PATH) in one SLURM job. A publishing run first looks at the leg's prefix on the
+  # cluster: a release installed there already is not rebuilt (its artifact holds state.json
+  # only), and promote-hpc records it.
+  build-hpc:
+    needs: [ci-approval, gate, bundle-sources]
+    if: fromJSON(needs.gate.outputs.json)['release-hpc'].include[0] != null
+    name: build-hpc (${{ matrix._release.leg_id }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix.container }}
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ATOS_CITESTER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_CITESTER_TOKEN }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-hpc'] }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bundle-sources
+          path: bundle-sources
+      - id: sources
+        uses: ecmwf/ci-infrastructure/actions/bundle-unpack@feature/cd-v3
+        with:
+          artifact-dir: bundle-sources
+      - id: build
+        uses: ecmwf/ci-infrastructure/actions/build-on-hpc@feature/cd-v3
+        with:
+          site: ${{ matrix.site }}
+          job-script: ${{ matrix.job-script }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          # Package, tag, leg and commit: also the SLURM job name, so a run of rc2 never
+          # reattaches to an rc1 job, nor shares its install dir.
+          artifact-name: ${{ matrix._release.job_key }}
+          source-dir: ${{ steps.sources.outputs.source-dir }}
+          work-dir: ${{ vars.HPC_CI_WORK_DIR }}
+          remote-work-dir: ${{ vars.HPC_CI_REMOTE_WORK_DIR }}
+          publish: archive
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: ${{ steps.build.outputs.archive-dir }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # Unpacks the tested archive into the leg's prefix under the dry-run root, once, read-only,
+  # under a per-package lock; the same bytes again are a no-op, other bytes fail.
+  promote-hpc:
+    needs: [ci-approval, gate, bundle-sources, build-hpc]
+    if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
+    name: promote-hpc
+    runs-on: hpc
+    container:
+      image: eccr.ecmwf.int/private-ci-images-atos-deployer/ubuntu24.04-hpc-runner:latest
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_TOKEN }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-hpc'] }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: release
+      - uses: ecmwf/ci-infrastructure/actions/hpc-promote@feature/cd-v3
+        with:
+          site: ${{ matrix.site }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          archive-dir: release
+          receipt-dir: receipt
+          lock-timeout: ${{ vars.CD_V3_LOCK_TIMEOUT || '1800' }}
+          lock-stale-minutes: ${{ vars.CD_V3_LOCK_STALE_MIN || '120' }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: receipt-${{ matrix._release.job_key }}
+          path: receipt
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  # Dry run: under the one cross-repo modulemgr lock, checks each promoted prefix and prints the
+  # sync/tag commands; runs none of them.
+  sync-tag-hpc:
+    needs: [ci-approval, gate, bundle-sources, build-hpc, promote-hpc]
+    if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
+    name: sync-tag-hpc
+    runs-on: hpc
+    container:
+      image: eccr.ecmwf.int/private-ci-images-atos-deployer/ubuntu24.04-hpc-runner:latest
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_TOKEN }}
+    permissions: {}
+    steps:
+      - uses: ecmwf/ci-infrastructure/actions/hpc-sync-tag@feature/cd-v3
+        with:
+          legs: ${{ needs.gate.outputs.json }}
+          lock-timeout: ${{ vars.CD_V3_LOCK_TIMEOUT || '1800' }}
+          lock-stale-minutes: ${{ vars.CD_V3_LOCK_STALE_MIN || '120' }}
+          hold-seconds: ${{ vars.CD_V3_SYNC_HOLD_SECONDS || '0' }}
+
+  record:
+    needs: [ci-approval, gate, bundle-sources, build-hpc, promote-hpc, sync-tag-hpc]
+    if: ${{ always() && needs.gate.result == 'success' }}
+    runs-on: arc-runner-normal
+    container:
+      image: eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest
+    permissions: {}
+    steps:
+      # Every artifact of the run, one directory each (a lone artifact lands directly in the path).
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: artifacts
+      - uses: ecmwf/ci-infrastructure/actions/release-record@feature/cd-v3
+        with:
+          provenance: ${{ needs.gate.outputs.provenance }}
+          legs: ${{ needs.gate.outputs.json }}
+          publish: ${{ needs.gate.outputs.publish }}
+          needs: ${{ toJSON(needs) }}
+          artifacts: artifacts
+          out: record/release-record.json
+      - if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-record
+          path: record
+          if-no-files-found: warn
+          retention-days: 90
+          overwrite: true

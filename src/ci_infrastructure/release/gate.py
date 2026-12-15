@@ -395,6 +395,8 @@ def run_gate(
         if not ci_run
         else {"id": ci_run.get("id"), "url": ci_run.get("html_url"), "event": ci_run.get("event")},
         "source_deps": deps,
+        # The commits of a bundle's projects are in its bundle-lock.json, which release-record adds.
+        "bundle": (inp.repo_root / "bundle.yml").is_file(),
         "containers": sorted(
             {
                 str(leg[k])
