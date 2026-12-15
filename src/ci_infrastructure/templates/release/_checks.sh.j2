@@ -191,16 +191,15 @@ ci_release_check_ldd() {
 # ci_release_check_leaks ROOT [EXTRA_PATTERN...]
 # No build-machine path in the installed CMake config, pkg-config or share/ files.
 ci_release_check_leaks() {
-  local root="$1" p q f i rc hits=""
+  local root="$1" p f i rc hits=""
   shift
   ci_release_ready "$root" || return 1
   local -a args=() files=() batch=()
   for p in '/__w/' '/_temp/' 'github-ci/' '/staging/' '/tmpdirs/' '/tmp/build' '/github/home' "$@"; do
     if [ -n "$p" ]; then
-      args+=(-e "$p")
-      # As a tool writes it: with TMPDIR=/tmp/ the job's /tmp//ci-src is /tmp/ci-src in a generated file.
-      q="$(printf '%s' "$p" | tr -s /)"
-      if [ "$q" != "$p" ]; then args+=(-e "$q"); fi
+      # Literal but for the slashes, doubled or not on either side: with TMPDIR=/tmp/ the job's
+      # /tmp//ci-src is /tmp/ci-src in one generated file and not in another.
+      args+=(-e "$(printf '%s' "$p" | sed -e 's/[][\\.*^$+?(){}|]/\\&/g' -e 's|//*|/+|g')")
     fi
   done
   while IFS= read -r -d '' f; do
@@ -211,7 +210,7 @@ ci_release_check_leaks() {
     batch=("${files[@]:i:500}")
     [ -n "${batch[*]}" ] || break
     rc=0
-    hits+="$(grep -I -H -n -F "${args[@]}" -- "${batch[@]}")" || rc=$?
+    hits+="$(grep -I -H -n -E "${args[@]}" -- "${batch[@]}")" || rc=$?
     if [ "$rc" -gt 1 ]; then
       echo "ci-release: grep failed (exit $rc): cannot check the install tree" >&2
       return 1

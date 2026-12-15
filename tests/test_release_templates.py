@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1213,9 +1214,10 @@ def test_a_shared_tmpdir_is_not_a_leak_pattern(tmp_path: Path, tmpdir: str, own:
     leaks = f"TMPDIR='{tmpdir}'; ci_release_check_leaks {tmp_path / 'p'} \"$(ci_release_own_tmpdir)\""
     assert _checks(leaks, tmp_path).returncode == 0
     # What the job made there is a leak whichever way its path is written.
-    (share / "src.sh").write_text("SRC=/tmp/ci-src-42/src\n")
-    for made in ("/tmp/ci-src-42", "/tmp//ci-src-42"):
-        assert _checks(f"ci_release_check_leaks {tmp_path / 'p'} {made}", tmp_path).returncode == 1, made
+    for written in ("/tmp/ci-src-42", "/tmp//ci-src-42"):
+        (share / "src.sh").write_text(f"SRC={written}/src\n")
+        for made in ("/tmp/ci-src-42", "/tmp//ci-src-42"):
+            assert _checks(f"ci_release_check_leaks {tmp_path / 'p'} {made}", tmp_path).returncode == 1, (written, made)
     (share / "src.sh").unlink()
     # Its own directory is still a leak.
     (share / "paths.sh").write_text(f"BUILD={own}/build\n")
@@ -1252,6 +1254,17 @@ def test_the_leak_check_reads_every_file_of_a_large_tree(tmp_path: Path) -> None
         result = _checks(leaks, tmp_path)
         assert result.returncode == 1 and name in result.stderr
         (share / name).write_text("fine\n")
+
+
+def test_a_leak_pattern_is_literal_but_for_its_slashes(tmp_path: Path) -> None:
+    share = tmp_path / "p" / "share"
+    share.mkdir(parents=True)
+    made = r"/w/c++ [1].x(y){2}|a$^\\b"
+    (share / "x.sh").write_text("/w/cpp 1zx y /w/c /w/c+1\n")
+    leaks = f"ci_release_check_leaks {tmp_path / 'p'} {shlex.quote(made)}"
+    assert _checks(leaks, tmp_path).returncode == 0
+    (share / "x.sh").write_text(f"A={made}/src\n")
+    assert _checks(leaks, tmp_path).returncode == 1
 
 
 @pytest.mark.parametrize(
