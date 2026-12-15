@@ -226,9 +226,11 @@ def test_a_four_part_version_may_be_a_date() -> None:
 
 def test_a_bundles_version_is_in_bundle_yml(tmp_path: Path) -> None:
     (tmp_path / "bundle.yml").write_text("name: x\nversion: 2026.10.1.0\nprojects: []\n")
-    assert read_project_version(tmp_path) == "2026.10.1.0"
+    (tmp_path / "CMakeLists.txt").write_text("project(x VERSION 9.9.9)\n")
+    assert read_project_version(tmp_path, bundle=True) == "2026.10.1.0"
+    assert read_project_version(tmp_path) == "9.9.9"
     (tmp_path / "VERSION").write_text("1.2.3\n")
-    assert read_project_version(tmp_path) == "1.2.3"
+    assert read_project_version(tmp_path, bundle=True) == "1.2.3"
 
 
 @pytest.mark.parametrize("text", ["name: x\n", "version: 2.5\n", "[]\n", ""])
@@ -236,4 +238,4 @@ def test_a_bundle_without_a_version_is_refused(tmp_path: Path, text: str) -> Non
     """YAML reads 2.5 as a number, and 2.50 as the same one."""
     (tmp_path / "bundle.yml").write_text(text)
     with pytest.raises(ReleaseError, match="bundle.yml has version"):
-        read_project_version(tmp_path)
+        read_project_version(tmp_path, bundle=True)

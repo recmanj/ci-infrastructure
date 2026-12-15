@@ -413,7 +413,7 @@ _LUMI_LEG = HPC_LEG.replace('site = "ac-batch"', 'site = "lumi"')
 
 def test_a_site_without_a_production_root_takes_only_a_variable_root(tmp_path: Path) -> None:
     ctx = _hpc(tmp_path, leg=_LUMI_LEG)["_release"]
-    assert ctx["prefix"] == "$SCRATCH/cd-v3-dry-run/lumi/pkg/2.5.0-rc1/GNU/8.5"
+    assert ctx["prefix"] == "$SCRATCH/cd-v3-dry-run-lumi/pkg/2.5.0-rc1/GNU/8.5"
     assert ctx["runpath_roots"] == []
     with pytest.raises(ReleaseError, match="site 'lumi' has no production-root"):
         _hpc(tmp_path, leg=_LUMI_LEG, hpc_root="/appl/local/x", allow_production=True)
@@ -422,7 +422,7 @@ def test_a_site_without_a_production_root_takes_only_a_variable_root(tmp_path: P
 def test_ag_shares_no_scratch_prefix_with_the_other_clusters(tmp_path: Path) -> None:
     """$SCRATCH may be one file system for both: v2 too gave its ag dry runs a directory of their own."""
     ag = HPC_LEG.replace('site = "ac-batch"', 'site = "ag-batch"')
-    assert _hpc(tmp_path / "a", leg=ag)["_release"]["prefix"] == "$SCRATCH/cd-v3-dry-run/ag-batch/pkg/2.5.0-rc1/GNU/8.5"
+    assert _hpc(tmp_path / "a", leg=ag)["_release"]["prefix"] == "$SCRATCH/cd-v3-dry-run-ag-batch/pkg/2.5.0-rc1/GNU/8.5"
     production = _hpc(tmp_path / "b", leg=ag, hpc_root="/usr/local/apps", allow_production=True)["_release"]
     assert production["prefix"] == "/usr/local/apps/pkg/2.5.0-rc1/GNU/8.5"
 

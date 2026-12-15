@@ -53,7 +53,7 @@ jobs:
       sha: ${{ steps.gate.outputs.sha }}
       tag: ${{ steps.gate.outputs.tag }}
       json: ${{ steps.gate.outputs.json }}
-      source-deps: ${{ steps.gate.outputs.source-deps }}
+      bundle: ${{ steps.gate.outputs.bundle }}
       provenance: ${{ steps.gate.outputs.provenance }}
     steps:
       # The tagged commit, the rehearsal branch's commit, or the pull request's merge commit.
@@ -87,7 +87,7 @@ jobs:
       - id: sources
         uses: ecmwf/ci-infrastructure/actions/bundle-sources@feature/cd-v3
         with:
-          mode: ${{ needs.gate.outputs.mode }}
+          projects: ${{ needs.gate.outputs.bundle }}
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: bundle-sources
@@ -128,6 +128,7 @@ jobs:
         uses: ecmwf/ci-infrastructure/actions/bundle-unpack@feature/cd-v3
         with:
           artifact-dir: bundle-sources
+          projects: ${{ needs.gate.outputs.bundle }}
       - id: build
         uses: ecmwf/ci-infrastructure/actions/build-on-hpc@feature/cd-v3
         with:

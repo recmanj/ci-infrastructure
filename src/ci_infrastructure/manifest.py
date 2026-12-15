@@ -701,6 +701,13 @@ class ReleaseTable(_Table):
         ),
     )
 
+    bundle: bool = Field(
+        default=False,
+        description=(
+            "The repo is an ecbundle bundle: what is released is the projects of its `bundle.yml`, as one CMake "
+            "project, and its version is `bundle.yml`'s."
+        ),
+    )
     requires_ci: bool = Field(
         default=True,
         alias="requires-ci",

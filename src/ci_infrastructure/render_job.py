@@ -136,7 +136,7 @@ def _release_from_manifest(
         if not is_release_kind(kind):
             raise CIError(f"--release renders a release leg ([matrix.release-*]); {leg_title!r} is in [matrix.{kind}]")
         assert rm.raw.release is not None
-        project_version = version.read_project_version(rm.m.repo_root)
+        project_version = version.read_project_version(rm.m.repo_root, bundle=rm.raw.release.bundle)
         if mode == version.MODE_REHEARSAL:
             if tag:
                 raise CIError("--release rehearsal takes no --tag")

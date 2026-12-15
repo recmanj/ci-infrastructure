@@ -108,25 +108,24 @@ def parse_tag(tag: str, *, prefix: str = "", parts: int = 3) -> ReleaseVersion:
     return ReleaseVersion(base=m.group("base"), rc=None if rc is None else int(rc), tag=tag)
 
 
-def read_project_version(repo_root: Path) -> str:
-    """``VERSION``, stripped; else ``project(... VERSION x.y.z)`` in CMakeLists.txt; else bundle.yml's version."""
+def read_project_version(repo_root: Path, *, bundle: bool = False) -> str:
+    """``VERSION``, stripped; else a bundle's is in bundle.yml, another repo's in CMakeLists.txt's ``project(...)``."""
     version_file = repo_root / "VERSION"
     if version_file.is_file():
         version = version_file.read_text().strip()
         if not version:
             raise ReleaseError(f"{version_file} is empty")
         return version
+    if bundle:
+        data = yaml.safe_load((repo_root / "bundle.yml").read_text())
+        bundle_version = data.get("version") if isinstance(data, dict) else None
+        if not isinstance(bundle_version, str):
+            raise ReleaseError(f"bundle.yml has version {bundle_version!r}; it is a string such as 2026.10.1.0")
+        return bundle_version
     cmakelists = repo_root / "CMakeLists.txt"
     if cmakelists.is_file() and (m := _CMAKE_PROJECT_VERSION_RE.search(cmakelists.read_text())):
         return m.group(1)
-    bundle = repo_root / "bundle.yml"
-    if bundle.is_file():
-        data = yaml.safe_load(bundle.read_text())
-        bundle_version = data.get("version") if isinstance(data, dict) else None
-        if not isinstance(bundle_version, str):
-            raise ReleaseError(f"{bundle} has version {bundle_version!r}; it is a string such as 2026.10.1.0")
-        return bundle_version
-    raise ReleaseError(f"no VERSION file or bundle.yml in {repo_root}, and CMakeLists.txt declares no project VERSION")
+    raise ReleaseError(f"no VERSION file in {repo_root}, and CMakeLists.txt declares no project VERSION")
 
 
 def check_tag_matches_version(version: ReleaseVersion, project_version: str) -> None:

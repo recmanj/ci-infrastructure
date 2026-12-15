@@ -68,6 +68,7 @@ class Api:
         self.tag_objects: dict[str, Any] = {TAG_OBJ: {"object": {"type": "commit", "sha": ECBUILD_SHA}}}
         self.calls: list[str] = []
         self.polls = 0
+        self.created_at: Any = "2026-12-15T23:00:07Z"
 
     def __call__(self, path: str) -> Any:
         self.calls.append(path)
@@ -79,6 +80,8 @@ class Api:
             # GitHub's branch filter is an exact, case-sensitive match.
             branch = path.split("branch=")[1].split("&")[0]
             return {"workflow_runs": [r for r in self.cd_runs if r["head_branch"] == branch]}
+        if path == f"repos/{REPO}/actions/runs/555":
+            return {"created_at": self.created_at}
         if path.startswith("repos/o/ecbuild/git/ref/tags/"):
             return self.tags.get(path.rsplit("/", 1)[1])
         if path.startswith("repos/o/ecbuild/git/tags/"):
@@ -293,7 +296,6 @@ def test_a_schedule_is_a_nightly_under_its_own_root(tmp_path: Path) -> None:
     nightly: dict[str, Any] = {
         "event_name": "schedule",
         "ref": "refs/heads/develop",
-        "today": "20261215",
         "kinds": ["release-hpc"],
     }
     # Whatever root a release uses, production included.
@@ -308,8 +310,61 @@ def test_a_schedule_is_a_nightly_under_its_own_root(tmp_path: Path) -> None:
     assert (prov["nightly"], prov["tag"], prov["hpc_root"]) == ("nightly-20261215", None, "$SCRATCH/cd-v3-nightly")
     with pytest.raises(ReleaseError, match="a nightly releases HPC modules only, not the rpm channel"):
         _gate(tmp_path, **{**nightly, "kinds": ["release-rpm"]})
-    with pytest.raises(ReleaseError, match="is not YYYYMMDD"):
-        _gate(tmp_path, **{**nightly, "today": ""})
+    # The run's own date, not the clock's: a gate re-run after midnight is still the same night.
+    assert result.provenance["nightly"] == "nightly-20261215"
+    api = Api()
+    api.created_at = None
+    with pytest.raises(ReleaseError, match="cannot tell when run 555 was created"):
+        _gate(tmp_path, api=api, **nightly)
+
+
+_PROJECT = {"name": "a", "git": "https://github.com/o/a", "version": "1.0", "kind": "tag", "sha": "c" * 40}
+
+
+def _bundle_gate(root: Path, projects: list[dict[str, str]] | None = None, **over: Any) -> gate.GateResult:
+    (root / "VERSION").unlink(missing_ok=True)
+    (root / "bundle.yml").write_text("name: b\nversion: 2.5.0\nprojects: []\n")
+    return gate.run_gate(
+        _inputs(root, **{"kinds": ["release-hpc"], **over}),
+        api=Api(),
+        probe=lambda t, f: "absent",
+        lock_bundle=lambda path, mode: projects or [_PROJECT],
+    )
+
+
+def test_a_bundles_commits_are_the_gates_and_key_every_leg(tmp_path: Path) -> None:
+    write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG, release_extra="bundle = true")
+    result = _bundle_gate(tmp_path)
+    assert result.provenance["bundle"] == json.loads(result.outputs()["bundle"]) == [_PROJECT]
+    [leg] = result.legs["release-hpc"]
+    [moved] = _bundle_gate(tmp_path, [{**_PROJECT, "sha": "d" * 40}]).legs["release-hpc"]
+    # Same tag, commit and leg: other sources are another build, which promote refuses over the first.
+    assert leg["_release"]["prefix"] == moved["_release"]["prefix"]
+    assert leg["_release"]["job_key"] != moved["_release"]["job_key"]
+    with pytest.raises(ReleaseError, match="a bundle is released as HPC modules only"):
+        _bundle_gate(tmp_path, kinds=["release-rpm"])
+
+
+def test_a_bundle_yml_alone_makes_no_bundle(root: Path) -> None:
+    (root / "bundle.yml").write_text("name: b\nversion: 1.1.1\nprojects: []\n")
+    result = _gate(root)
+    assert result.provenance["bundle"] == [] and result.outputs()["bundle"] == "[]"
+
+
+def test_a_manifest_in_a_subdirectory_is_no_release(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beside such a manifest there is no ci.yml to require, and a workflow file nobody runs."""
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(root.parent))
+    args = ["--manifest", str(root / ".ci" / "manifest.toml"), "--kinds", "release-rpm"]
+    result = CliRunner().invoke(gate.main, args)
+    assert result.exit_code == 1 and "is not the .ci/manifest.toml of the checkout" in result.output
+    nested = root / "component"
+    write_release_repo(nested)
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "x")
+    with pytest.raises(ReleaseError, match="is not the top of its clone"):
+        gate.standalone_event(nested, None)
 
 
 # --- refusals ------------------------------------------------------------------------------------------------
@@ -670,6 +725,7 @@ def test_cli_reads_the_github_environment(root: Path, monkeypatch: pytest.Monkey
         "NEXUS_AUTH": "u:secret",
     }.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(root))
     result = CliRunner().invoke(
         gate.main, ["--manifest", str(root / ".ci" / "manifest.toml"), "--kinds", "release-rpm"]
     )

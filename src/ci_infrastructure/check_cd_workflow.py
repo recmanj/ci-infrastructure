@@ -41,6 +41,8 @@ it holds a publish credential. It needs no GitHub environment.
 - I12: the deployer's image (`private-ci-images-atos-deployer/`, which can write the production
   module tree) is the container of a publish job only; its pull secret is no CI secret, so I5
   keeps that out of every other job too.
+- I13: bundle-sources and bundle-unpack take `projects: ${{ needs.gate.outputs.bundle }}`, the commits the
+  gate resolved, and nothing else.
 - Every `actions/upload-artifact` sets `overwrite: true`, so re-running a job can replace its upload.
 
 Imports only click and yaml (and the stdlib-only release.detect), so the pre-commit hook needs nothing else.
@@ -67,6 +69,8 @@ RECORD_JOB: Final = "record"
 CI_INFRA: Final = "ecmwf/ci-infrastructure/"
 APPROVAL_ACTION: Final = "ecmwf/ci-infrastructure/actions/require-ci-approval"
 RELEASE_GATE_ACTION: Final = "ecmwf/ci-infrastructure/actions/release-gate"
+BUNDLE_ACTIONS: Final = tuple(f"ecmwf/ci-infrastructure/actions/{a}" for a in ("bundle-sources", "bundle-unpack"))
+BUNDLE_PROJECTS: Final = "needs.gate.outputs.bundle"
 UPLOAD_ARTIFACT: Final = "actions/upload-artifact"
 DOWNLOAD_ARTIFACT: Final = "actions/download-artifact"
 CHECKOUT: Final = "actions/checkout"
@@ -480,6 +484,16 @@ def _check_needs(jobs: dict[str, dict[str, Any]]) -> list[str]:
     return out
 
 
+def _check_bundle_projects(jobs: dict[str, dict[str, Any]]) -> list[str]:
+    return [
+        f"I13: job {name!r} step {i + 1}: {_action(_uses(step))} takes `projects: ${{{{ {BUNDLE_PROJECTS} }}}}`"
+        for name, job in jobs.items()
+        for i, step in enumerate(_steps(job))
+        if _action(_uses(step)) in BUNDLE_ACTIONS
+        and _strip_expr(str((step.get("with") or {}).get("projects", ""))) != BUNDLE_PROJECTS
+    ]
+
+
 def _check_uploads(jobs: dict[str, dict[str, Any]]) -> list[str]:
     out = []
     for name, job in jobs.items():
@@ -512,6 +526,7 @@ def check_text(text: str, *, allow_refs: Sequence[str] = (), name: str = "<workf
         *_check_run_expressions(jobs),
         *_check_refs(jobs, allow_refs),
         *_check_needs(jobs),
+        *_check_bundle_projects(jobs),
         *_check_uploads(jobs),
     ]
     return [f"{name}: {p}" for p in problems]

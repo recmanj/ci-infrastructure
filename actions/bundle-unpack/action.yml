@@ -11,6 +11,9 @@ inputs:
   artifact-dir:
     description: 'Where the artifact bundle-sources was downloaded to.'
     required: true
+  projects:
+    description: 'The gate''s bundle output: the commits the artifact must hold.'
+    required: true
 
 outputs:
   source-dir:
@@ -26,9 +29,10 @@ runs:
       shell: bash
       env:
         ARTIFACT_DIR: ${{ inputs.artifact-dir }}
+        PROJECTS: ${{ inputs.projects }}
       run: |
         set -euo pipefail
         dest="$RUNNER_TEMP/bundle-source"
         rm -rf "$dest"
         "$CI_INFRASTRUCTURE_PYTHON" -I -u -m ci_infrastructure.release bundle-unpack \
-          --artifact "$ARTIFACT_DIR" --dest "$dest"
+          --artifact "$ARTIFACT_DIR" --projects "$PROJECTS" --dest "$dest"

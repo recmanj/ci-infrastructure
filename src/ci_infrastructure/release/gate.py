@@ -21,6 +21,7 @@ Checks, in order; the first that fails refuses the release:
    a ``ci.yml`` may not set.
 6. The tag did not move: earlier runs of this workflow for the tag, in any letter case, built the same commit.
 7. Each source dep's release-ref is a tag or a commit SHA, never a branch; resolved to a SHA.
+   So is each project of a bundle, except that a nightly or rehearsal may follow a branch.
 8. The workflow file at this commit passes check-cd-workflow.
 9. The release legs, each with its ``_release`` context; refused when they are built on HPC sites
    that sync-tag could not finish (``hpc.sites.plans_for``).
@@ -60,7 +61,7 @@ from .. import check_cd_workflow
 from .._errors import CIError
 from .._github_api import IN_PROGRESS_STATUSES, JSON, gh_api_rest, write_outputs
 from ..hpc.sites import plans_for
-from . import ReleaseError, legs, nexus
+from . import ReleaseError, bundle, legs, nexus
 from .detect import REHEARSAL_BRANCH_PREFIX, ReleaseEvent, classify
 from .version import MODE_NIGHTLY, MODE_REHEARSAL, MODE_RELEASE, check_tag_matches_version, read_project_version
 
@@ -72,6 +73,7 @@ _TAG_EVENTS: Final = frozenset({"push", "workflow_dispatch"})
 
 Api = Callable[[str], JSON | None]
 Probe = Callable[[str, str], str]
+LockBundle = Callable[[Path, str], list[dict[str, str]]]
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,8 @@ class GateResult:
     legs: dict[str, list[dict[str, Any]]]
     source_deps: list[dict[str, str]]
     provenance: dict[str, Any]
+    #: A bundle's projects, each at the one commit this release builds.
+    bundle: list[dict[str, str]]
 
     @property
     def publish(self) -> bool:
@@ -125,6 +129,7 @@ class GateResult:
             "version": self.event.version.base,
             "json": json.dumps({k: {"include": v} for k, v in self.legs.items()}, separators=(",", ":")),
             "source-deps": json.dumps(self.source_deps, separators=(",", ":")),
+            "bundle": json.dumps(self.bundle, separators=(",", ":")),
             "provenance": json.dumps(self.provenance, separators=(",", ":")),
         }
 
@@ -262,6 +267,15 @@ def resolve_release_ref(api: Api, repo: str, ref: str) -> str:
     raise ReleaseError(f"release-ref {ref!r} of {repo} does not resolve to a commit")
 
 
+def _run_date(api: Api, inp: GateInputs) -> str:
+    """The UTC date this run was created, YYYYMMDD: a re-run keeps it, so a nightly stays the night it is."""
+    data = api(f"repos/{inp.repository}/actions/runs/{inp.run_id}")
+    created = data.get("created_at") if isinstance(data, dict) else None
+    if not isinstance(created, str) or not re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T", created):
+        raise ReleaseError(f"cannot tell when run {inp.run_id} was created, which names a nightly")
+    return created[:10].replace("-", "")
+
+
 def _probe(read_urls: Mapping[str, str], allow_production: bool, auth: str = "") -> Probe:
     if not auth:
         print(
@@ -281,6 +295,7 @@ def run_gate(
     *,
     api: Api,
     probe: Probe | None = None,
+    lock_bundle: LockBundle = bundle.lock_file,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> GateResult:
@@ -293,7 +308,10 @@ def run_gate(
     meta = rm.raw.release
     assert meta is not None
     # 2
-    project_version = read_project_version(inp.repo_root)
+    project_version = read_project_version(inp.repo_root, bundle=meta.bundle)
+    today = inp.today
+    if inp.event_name == "schedule" and not inp.standalone:
+        today = _run_date(api, inp)
     event = classify(
         event_name=inp.event_name,
         ref=inp.ref,
@@ -303,7 +321,7 @@ def run_gate(
         project_version=project_version,
         tag_prefix=meta.tag_prefix,
         version_parts=meta.version_parts,
-        today=inp.today,
+        today=today,
     )
     print(
         f"mode: {event.mode}; commit {event.sha}"
@@ -339,6 +357,7 @@ def run_gate(
         check_tag_not_moved(api, inp, event)
     # 7
     deps = [{**d, "sha": resolve_release_ref(api, d["repo"], d["ref"])} for d in legs.source_deps(rm)]
+    projects = lock_bundle(inp.repo_root / "bundle.yml", event.mode) if meta.bundle else []
     # 8
     problems = (
         []
@@ -353,7 +372,12 @@ def run_gate(
     nightly = event.mode == MODE_NIGHTLY
     hpc_root = legs.NIGHTLY_HPC_ROOT if nightly else inp.hpc_root
     expanded = legs.expand(
-        rm, inp.kinds, event, allow_production=inp.allow_production and not nightly, hpc_root=hpc_root
+        rm,
+        inp.kinds,
+        event,
+        allow_production=inp.allow_production and not nightly,
+        hpc_root=hpc_root,
+        bundle_id=bundle.digest(projects) if projects else "",
     )
     hpc_sites = [
         str(leg["site"])
@@ -395,8 +419,7 @@ def run_gate(
         if not ci_run
         else {"id": ci_run.get("id"), "url": ci_run.get("html_url"), "event": ci_run.get("event")},
         "source_deps": deps,
-        # The commits of a bundle's projects are in its bundle-lock.json, which release-record adds.
-        "bundle": (inp.repo_root / "bundle.yml").is_file(),
+        "bundle": projects,
         "containers": sorted(
             {
                 str(leg[k])
@@ -414,7 +437,7 @@ def run_gate(
             for kind, kl in expanded.items()
         },
     }
-    return GateResult(event=event, legs=expanded, source_deps=deps, provenance=provenance)
+    return GateResult(event=event, legs=expanded, source_deps=deps, provenance=provenance, bundle=projects)
 
 
 def standalone_event(repo_root: Path, tag: str | None, *, nightly: bool = False) -> tuple[str, str]:
@@ -426,6 +449,8 @@ def standalone_event(repo_root: Path, tag: str | None, *, nightly: bool = False)
             raise ReleaseError(f"git {' '.join(args)} failed in {repo_root}: {done.stderr.strip()}")
         return done.stdout.strip()
 
+    if Path(git("rev-parse", "--show-toplevel")).resolve() != repo_root.resolve():
+        raise ReleaseError(f"{repo_root} is not the top of its clone: a release is of the whole repo")
     if dirty := git("status", "--porcelain"):
         raise ReleaseError(f"{repo_root} has uncommitted changes; a release builds a commit:\n{dirty}")
     sha = git("rev-parse", "HEAD")
@@ -437,7 +462,8 @@ def standalone_event(repo_root: Path, tag: str | None, *, nightly: bool = False)
 
 def _write_json(result: GateResult, out: Path) -> None:
     decoded = {
-        k: json.loads(v) if k in ("json", "source-deps", "provenance") else v for k, v in result.outputs().items()
+        k: json.loads(v) if k in ("json", "source-deps", "bundle", "provenance") else v
+        for k, v in result.outputs().items()
     }
     out.write_text(json.dumps(decoded, indent=2) + "\n")
 
@@ -501,6 +527,9 @@ def main(
     else:
         event_name, ref, sha = env.get("GITHUB_EVENT_NAME", ""), env.get("GITHUB_REF", ""), env.get("GITHUB_SHA", "")
         repository = env.get("GITHUB_REPOSITORY", "")
+        # What the gate reads of the repo (its workflows, VERSION, bundle.yml) is the checkout's, not a subdirectory's.
+        if repo_root != Path(env.get("GITHUB_WORKSPACE", ".")).resolve():
+            raise ReleaseError(f"--manifest {manifest} is not the .ci/manifest.toml of the checkout")
     inp = GateInputs(
         repo_root=repo_root,
         manifest=manifest,

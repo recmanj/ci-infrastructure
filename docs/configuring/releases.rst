@@ -190,7 +190,7 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
 - ``hpc-module`` (``execution = "hpc-atos"``): ``site`` (a troika site); ``modules``;
   ``install-prefix`` starts with ``{root}/{package}/{version}`` (then plain components, e.g.
   ``/GNU/8.5``), where ``{root}`` is the gate's ``hpc-root`` (default ``$SCRATCH/cd-v3-dry-run``,
-  expanded on the cluster; followed there by the site for one that is synced with no other, as
+  expanded on the cluster; with ``-<site>`` after it there for a site synced with no other, as
   ``ag-batch`` and ``lumi``), ``{package}`` the package name and ``{version}`` the tag as pushed
   (``2.5.0-rc1``; ``2.5.0-RC1`` stays as is, as in v2) or, in a rehearsal, the VERSION;
   ``install-test-command`` is relative to the prefix (``bin/...``).
@@ -313,29 +313,33 @@ provenance records ``"standalone": true``. Inside GitHub Actions ``--standalone`
 Bundles
 ~~~~~~~
 
-A repo with a ``bundle.yml`` (`ecbundle <https://github.com/ecmwf/ecbundle>`_) is released as an HPC
-module from ``samples/cd/cd-bundle.yml``. One job, ``bundle-sources``, checks out every project at one
-commit and lets ``ecbundle-create`` write the ``CMakeLists.txt`` over them. From there the bundle is
-one CMake project: every leg builds that artifact as any other HPC module is built, so no two legs see
-different states of a branch. ``bundle-lock.json`` names the commits and joins the release record.
+A repo whose releases are the projects of its ``bundle.yml``
+(`ecbundle <https://github.com/ecmwf/ecbundle>`_) sets ``[release] bundle = true`` and is released as
+an HPC module from ``samples/cd/cd-bundle.yml``. The gate resolves every project to one commit. Those
+commits are in the provenance and in each leg's job key, and every job of the run builds them, re-runs
+included. One job, ``bundle-sources``, checks them out and lets ``ecbundle-create`` write the
+``CMakeLists.txt`` over them. From there the bundle is one CMake project, built as any other HPC module.
 
-- The repo's version is ``bundle.yml``'s, unless it has a ``VERSION`` file. With ``version-parts = 4``
+- The version is the ``VERSION`` file's, else ``bundle.yml``'s. With ``version-parts = 4``
   a part may be zero-padded (``2026.07.0.0``).
 - The repo's ``CMakePresets.json`` goes beside the generated ``CMakeLists.txt``: a leg's ``options``
   names one of its presets, as elsewhere.
 - A release takes each project at a tag or a commit, and is refused when one follows a branch. A
   nightly or a rehearsal may.
 - Projects come from ``https://github.com/<owner>/<repo>``, anonymously. A project in ECMWF's
-  Bitbucket is refused for now: CD v3 has no account to read it. So are ``data`` and ``dir`` entries.
+  Bitbucket is refused for now: CD v3 has no account to read it.
+- A project entry holds ``git``, ``version``, ``cmake``, ``require`` and ``bundle``. Others, such as
+  ``subdir`` and ``submodules``, are refused: they reach sources the gate names no commit of.
 
 Nightlies
 ~~~~~~~~~
 
 A ``schedule`` trigger in ``cd-v3.yml`` makes a *nightly* of the default branch: the HPC legs are
-built, tested and promoted as in a release, as version ``nightly-<UTC date>``, under
+built, tested and promoted as in a release, as version ``nightly-<UTC date of the run>``, under
 ``$SCRATCH/cd-v3-nightly`` of the deployer, whatever ``hpc-root`` a release uses. It is never synced
 or tagged, and takes no rpm or deb leg. After it installs a nightly, promote removes all but the
-newest seven of that package there: directories named ``nightly-<8 digits>``, nothing else.
+newest seven of that package there: directories named ``nightly-<8 digits>``, nothing else. A nightly
+older than those seven is refused, and so is a directory that is reached through a link.
 ``gate --standalone --nightly`` makes one outside a workflow.
 
 Rehearsing from a branch
@@ -522,7 +526,8 @@ The workflow's shape
 --------------------
 
 ``check-cd-workflow`` (a pre-commit hook, and gate check 8) holds ``cd-v3.yml`` to the shape
-of ``samples/cd/cd.yml``: tag push, ``cd-rehearsal/`` branch push and labelled-PR triggers only
+of ``samples/cd/cd.yml``: tag push, ``cd-rehearsal/`` branch push, labelled-PR, schedule and dispatch
+triggers only
 (every ``push.branches`` pattern under ``cd-rehearsal/``; no ``paths`` or ``-ignore``);
 ``contents: read``; a concurrency
 group on the ref, never cancelled; no ``secrets: inherit`` or workflow ``env``; ``build-on-hpc``

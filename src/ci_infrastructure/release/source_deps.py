@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -27,8 +27,8 @@ _REPO_RE: Final = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _PACKAGE_RE: Final = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-def _git(args: Sequence[str], cwd: Path) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+def _git(args: Sequence[str], cwd: Path, env: Mapping[str, str] | None = None) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
 
 
 def validate(deps: Any) -> list[dict[str, str]]:
@@ -49,19 +49,21 @@ def validate(deps: Any) -> list[dict[str, str]]:
     return out
 
 
-def fetch_commit(url: str, sha: str, dest: Path, *, tag: str | None = None) -> None:
+def fetch_commit(
+    url: str, sha: str, dest: Path, *, tag: str | None = None, env: Mapping[str, str] | None = None
+) -> None:
     """``url`` at exactly ``sha``, without history, in the new directory ``dest``; ``tag`` names it for git describe."""
     if dest.exists():
         raise ReleaseError(f"{dest} exists already; sources go into a fresh directory")
     dest.mkdir(parents=True)
-    _git(["init", "-q"], dest)
-    _git(["remote", "add", "origin", url], dest)
-    _git(["fetch", "-q", "--depth", "1", "origin", sha], dest)
-    _git(["checkout", "-q", "--detach", "FETCH_HEAD"], dest)
-    if (head := _git(["rev-parse", "HEAD"], dest)) != sha:
+    _git(["init", "-q"], dest, env)
+    _git(["remote", "add", "origin", url], dest, env)
+    _git(["fetch", "-q", "--depth", "1", "origin", sha], dest, env)
+    _git(["checkout", "-q", "--detach", "FETCH_HEAD"], dest, env)
+    if (head := _git(["rev-parse", "HEAD"], dest, env)) != sha:
         raise ReleaseError(f"{url}: checked out {head}, expected {sha}")
     if tag is not None:
-        _git(["tag", tag], dest)
+        _git(["tag", tag], dest, env)
 
 
 def fetch(deps: Sequence[dict[str, str]], root: Path, *, server: str = "https://github.com") -> list[Path]:

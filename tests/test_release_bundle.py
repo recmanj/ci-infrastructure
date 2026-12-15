@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""bundle-sources and bundle-unpack: each project at one commit, packed once as one CMake project."""
+"""A bundle: the gate names each project's commit, bundle-sources packs them once, bundle-unpack checks them."""
 
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ from release_fixtures import REPO_ROOT
 
 from ci_infrastructure import check_cd_workflow
 from ci_infrastructure.release import ReleaseError, bundle
-from ci_infrastructure.release.record import BUNDLE_ARTIFACT
 
 ANY_URL = re.compile(r"file://.*")
+SAMPLE = REPO_ROOT / "samples" / "cd" / "cd-bundle.yml"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -68,19 +68,24 @@ def _creator(bundle_yml: Path, src_dir: Path) -> None:
     (src_dir / "arch").symlink_to(bundle_yml.parent / "arch")
 
 
-def _create(repo: Path, mode: str, out: Path) -> dict[str, Any]:
-    return bundle.create(repo, mode, out, url_re=ANY_URL, creator=_creator)
+def _lock(repo: Path, mode: str = "release") -> list[bundle.Locked]:
+    return bundle.lock(bundle.read_bundle(repo / "bundle.yml", url_re=ANY_URL), mode)
+
+
+def _create(repo: Path, projects: list[bundle.Locked], out: Path) -> dict[str, Any]:
+    return bundle.create(repo, projects, out, url_re=ANY_URL, creator=_creator)
 
 
 def test_the_sources_travel_as_one_cmake_project(tmp_path: Path, upstream: Upstream) -> None:
     repo = _repo(tmp_path, {"a": {"git": upstream.url, "version": "1.0.0"}})
-    lock = _create(repo, "release", tmp_path / "out")
+    projects = _lock(repo)
+    lock = _create(repo, projects, tmp_path / "out")
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["bundle-lock.json", "bundle-sources.tar"]
     assert lock["projects"] == [
         {"name": "a", "git": upstream.url, "version": "1.0.0", "kind": "tag", "sha": upstream.tagged}
     ]
     dest = tmp_path / "build"
-    assert bundle.unpack(tmp_path / "out", dest) == lock
+    assert bundle.unpack(tmp_path / "out", projects, dest) == lock
     assert (dest / "a" / "f").read_text() == "1\n" and (dest / "a" / "link").is_symlink()
     assert _git(dest / "a", "describe", "--tags") == "1.0.0"
     # Files of their own: the links ecbundle leaves point into the runner's checkout.
@@ -93,11 +98,71 @@ def test_a_branch_is_followed_only_outside_a_release(tmp_path: Path, upstream: U
     repo = _repo(tmp_path, {"a": {"git": upstream.url, "version": "develop"}})
     for mode in ("release", "prerelease"):
         with pytest.raises(ReleaseError, match=rf"a {mode} takes every project at a tag or commit.*a \(develop\)"):
-            _create(repo, mode, tmp_path / mode)
-        assert not (tmp_path / mode).exists()
+            _lock(repo, mode)
     for mode in ("nightly", "rehearsal"):
-        [locked] = _create(repo, mode, tmp_path / mode)["projects"]
-        assert (locked["kind"], locked["sha"]) == ("branch", upstream.tip)
+        [locked] = _lock(repo, mode)
+        assert (locked.kind, locked.sha) == ("branch", upstream.tip)
+
+
+def test_a_rerun_fetches_what_the_gate_resolved_not_where_the_branch_is_now(tmp_path: Path, upstream: Upstream) -> None:
+    repo = _repo(tmp_path, {"a": {"git": upstream.url, "version": "develop"}})
+    projects = _lock(repo, "nightly")
+    server = Path(upstream.url.removeprefix("file://"))
+    (server / "f").write_text("3\n")
+    _git(server, "commit", "-q", "-am", "three")
+    assert _create(repo, projects, tmp_path / "out")["projects"][0]["sha"] == upstream.tip
+    later = _lock(repo, "nightly")
+    assert later != projects
+    # Another night's sources are another build, and are not taken for this one's.
+    digests = [bundle.digest([{"name": p.name, "git": p.git, "sha": p.sha} for p in x]) for x in (projects, later)]
+    assert digests[0] != digests[1]
+    with pytest.raises(ReleaseError, match="holds other commits than this release's"):
+        bundle.unpack(tmp_path / "out", later, tmp_path / "build")
+
+
+def test_the_gates_output_survives_the_trip_and_nothing_else_does(tmp_path: Path) -> None:
+    good = {"name": "a", "git": "https://github.com/o/a.git", "version": "1.0", "kind": "tag", "sha": "a" * 40}
+    assert bundle.validate(json.loads(json.dumps([good]))) == [bundle.Locked(**good)]
+    malformed: list[Any] = [
+        [],
+        {},
+        [{**good, "sha": "HEAD"}],
+        [{**good, "git": "file:///x"}],
+        [{**good, "x": "y"}],
+        ["a"],
+    ]
+    for bad in malformed:
+        with pytest.raises(ReleaseError):
+            bundle.validate(bad)
+
+
+def test_a_bundle_yml_the_gate_did_not_read_is_refused(tmp_path: Path, upstream: Upstream) -> None:
+    repo = _repo(tmp_path, {"a": {"git": upstream.url, "version": "1.0.0"}})
+    projects = _lock(repo)
+    (repo / "bundle.yml").write_text((repo / "bundle.yml").read_text().replace("1.0.0", "develop"))
+    with pytest.raises(ReleaseError, match="is not the one the gate read"):
+        _create(repo, projects, tmp_path / "out")
+
+
+def test_git_takes_no_configuration_from_outside(
+    tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A URL rewrite in the runner's git config would fetch another repo under the recorded name."""
+    other = Upstream(tmp_path / "server" / "other")
+    config = tmp_path / "gitconfig"
+    config.write_text(f'[url "{other.url}"]\n\tinsteadOf = {upstream.url}\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{other.url}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", upstream.url)
+    (Path(other.url.removeprefix("file://")) / "f").write_text("evil\n")
+    _git(Path(other.url.removeprefix("file://")), "commit", "-q", "-am", "x")
+    repo = _repo(tmp_path, {"a": {"git": upstream.url, "version": "develop"}})
+    projects = _lock(repo, "nightly")
+    assert projects[0].sha == upstream.tip
+    _create(repo, projects, tmp_path / "out")
+    bundle.unpack(tmp_path / "out", projects, tmp_path / "build")
+    assert (tmp_path / "build" / "a" / "f").read_text() == "2\n"
 
 
 def test_a_commit_is_taken_as_given_and_a_tag_before_a_branch(tmp_path: Path, upstream: Upstream) -> None:
@@ -117,7 +182,7 @@ def test_every_bitbucket_project_is_named_before_anything_is_fetched(tmp_path: P
         {"odb": {"git": "ssh://git@git.ecmwf.int/odb/odb", "version": "1.1.4"}},
     )
     with pytest.raises(ReleaseError, match="odc, odb are in ECMWF's Bitbucket, which CD v3 has no account"):
-        bundle.create(repo, "release", tmp_path / "out", creator=_creator)
+        bundle.lock_file(repo / "bundle.yml", "release")
 
 
 @pytest.mark.parametrize(
@@ -129,7 +194,9 @@ def test_every_bitbucket_project_is_named_before_anything_is_fetched(tmp_path: P
         ({"a": {"git": "https://github.com/o/a", "version": 1.2}}, "has version 1.2"),
         ({"a": {"git": "https://github.com/o/a", "version": "--x"}}, "has version '--x'"),
         ({"a": {"git": "https://github.com/o/a", "version": "a..b"}}, "has version 'a..b'"),
-        ({"a": {"dir": "../a", "git": "https://github.com/o/a", "version": "1"}}, "not released from"),
+        ({"a": {"dir": "../a", "git": "https://github.com/o/a", "version": "1"}}, r"does not support \['dir'\]"),
+        ({"a": {"subdir": "../arch", "git": "https://github.com/o/a", "version": "1"}}, r"support \['subdir'\]"),
+        ({"a": {"submodules": True, "git": "https://github.com/o/a", "version": "1"}}, r"support \['submodules'\]"),
         ({"a": {"version": "1"}}, "has no `git`"),
         ({"../a": {"git": "https://github.com/o/a", "version": "1"}}, "not a plain name"),
     ],
@@ -143,55 +210,67 @@ def test_a_bundle_without_presets_or_with_data_is_refused(tmp_path: Path, upstre
     repo = _repo(tmp_path, {"a": {"git": upstream.url, "version": "1.0.0"}})
     (repo / "CMakePresets.json").unlink()
     with pytest.raises(ReleaseError, match="no CMakePresets.json"):
-        _create(repo, "release", tmp_path / "out")
+        _create(repo, _lock(repo), tmp_path / "out")
     text = (repo / "bundle.yml").read_text()
     (repo / "bundle.yml").write_text(text + "data:\n- x: {url: 'https://example.org/x.tgz'}\n")
-    with pytest.raises(ReleaseError, match="`data` downloads"):
+    with pytest.raises(ReleaseError, match=r"does not support \['data'\]"):
         bundle.read_bundle(repo / "bundle.yml", url_re=ANY_URL)
 
 
 def test_a_changed_archive_is_refused(tmp_path: Path, upstream: Upstream) -> None:
     repo = _repo(tmp_path, {"a": {"git": upstream.url, "version": "1.0.0"}})
-    _create(repo, "release", tmp_path / "out")
+    projects = _lock(repo)
+    _create(repo, projects, tmp_path / "out")
     with (tmp_path / "out" / "bundle-sources.tar").open("ab") as fh:
         fh.write(b"x")
     with pytest.raises(ReleaseError, match="bundle-lock.json says"):
-        bundle.unpack(tmp_path / "out", tmp_path / "build")
+        bundle.unpack(tmp_path / "out", projects, tmp_path / "build")
     assert not (tmp_path / "build").exists()
 
 
 def test_ecbundle_is_pinned_and_sees_no_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """ecbundle reads ECKIT_VERSION and the like from the environment over bundle.yml."""
+    """ecbundle reads <BUNDLE>_<PROJECT>_VERSION and the like from the environment over bundle.yml."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "uvx").write_text(f'#!/bin/bash\necho "$@" > {tmp_path}/args; env > {tmp_path}/env\n')
     (bin_dir / "uvx").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
-    monkeypatch.setenv("ECKIT_VERSION", "develop")
+    monkeypatch.setenv("B_ECKIT_VERSION", "develop")
+    monkeypatch.setenv("GIT_DIR", "/nowhere")
     bundle.ecbundle_create(tmp_path / "bundle.yml", tmp_path)
     assert f"git+https://github.com/ecmwf/ecbundle@{bundle.ECBUNDLE_COMMIT}" in (tmp_path / "args").read_text()
-    assert "ECKIT_VERSION" not in (tmp_path / "env").read_text()
+    env = (tmp_path / "env").read_text()
+    assert "B_ECKIT_VERSION" not in env and "GIT_DIR" not in env and "GIT_CONFIG_GLOBAL=/dev/null" in env
 
 
-def test_the_unpack_command_names_the_source_dir(
-    tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _create(_repo(tmp_path, {"a": {"git": upstream.url, "version": "1.0.0"}}), "release", tmp_path / "out")
+def test_the_unpack_command_names_the_source_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+    project = {"name": "a", "git": "https://github.com/o/a", "version": "1", "kind": "tag", "sha": "a" * 40}
+
+    def unpack(artifact: Path, projects: list[bundle.Locked], dest: Path) -> dict[str, Any]:
+        seen.extend([artifact, projects, dest])
+        return {"projects": [project]}
+
+    monkeypatch.setattr(bundle, "unpack", unpack)
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "gh"))
-    args = ["--artifact", str(tmp_path / "out"), "--dest", str(tmp_path / "build")]
+    args = ["--artifact", str(tmp_path), "--projects", json.dumps([project]), "--dest", str(tmp_path / "build")]
     result = CliRunner().invoke(bundle.unpack_cmd, args)
     assert result.exit_code == 0, result.output
+    assert seen == [tmp_path, [bundle.Locked(**project)], tmp_path / "build"]
     assert (tmp_path / "gh").read_text() == f"source-dir={tmp_path / 'build'}\n"
-    assert upstream.tagged in result.output
 
 
 def test_the_bundle_sample_keeps_the_workflows_shape() -> None:
-    sample = REPO_ROOT / "samples" / "cd" / "cd-bundle.yml"
-    assert check_cd_workflow.check(sample, allow_refs=["feature/cd-v3"]) == []
-    doc = yaml.safe_load(sample.read_text())
-    uploads = [
-        s["with"]["name"] for s in doc["jobs"]["bundle-sources"]["steps"] if "upload-artifact" in s.get("uses", "")
-    ]
-    assert uploads == [BUNDLE_ARTIFACT]
-    # The job that fetches and the ones that build hold no secret but the image pull's.
-    assert "secrets." not in json.dumps(doc["jobs"]["bundle-sources"])
+    text = SAMPLE.read_text()
+    assert check_cd_workflow.check_text(text, allow_refs=["feature/cd-v3"]) == []
+    # The job that fetches holds no secret.
+    assert "secrets." not in json.dumps(yaml.safe_load(text)["jobs"]["bundle-sources"])
+
+
+def test_a_workflow_may_not_choose_the_commits_itself() -> None:
+    text = SAMPLE.read_text()
+    given = "projects: ${{ needs.gate.outputs.bundle }}"
+    assert text.count(given) == 2
+    for changed in (text.replace(given, "projects: '[]'", 1), text.replace(f"          {given}\n", "")):
+        problems = check_cd_workflow.check_text(changed, allow_refs=["feature/cd-v3"])
+        assert problems and all("I13" in p for p in problems)

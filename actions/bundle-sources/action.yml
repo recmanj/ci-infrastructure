@@ -4,14 +4,13 @@
 
 name: Fetch a bundle's sources (CD v3, experimental)
 description: >
-  Check out every project of the repo's bundle.yml at one commit, let ecbundle-create write the
-  CMakeLists.txt over them, and pack the tree as one CMake project, with bundle-lock.json naming the
-  commits. One job does it for every leg of the release. A release takes tags and commits only; a
-  nightly or rehearsal may follow a branch. See docs/configuring/releases.rst.
+  Check out every project of the repo's bundle.yml at the commit the release gate resolved, let
+  ecbundle-create write the CMakeLists.txt over them, and pack the tree as one CMake project. One job
+  does it for every leg of the release. See docs/configuring/releases.rst.
 
 inputs:
-  mode:
-    description: 'The gate''s mode output.'
+  projects:
+    description: 'The gate''s bundle output.'
     required: true
 
 outputs:
@@ -27,11 +26,11 @@ runs:
     - id: fetch
       shell: bash
       env:
-        MODE: ${{ inputs.mode }}
+        PROJECTS: ${{ inputs.projects }}
       run: |
         set -euo pipefail
         out="$RUNNER_TEMP/bundle-sources"
         rm -rf "$out"
         "$CI_INFRASTRUCTURE_PYTHON" -I -u -m ci_infrastructure.release bundle-sources \
-          --repo-root "$GITHUB_WORKSPACE" --mode "$MODE" --out "$out"
+          --repo-root "$GITHUB_WORKSPACE" --projects "$PROJECTS" --out "$out"
         echo "path=$out" >> "$GITHUB_OUTPUT"

@@ -154,12 +154,13 @@ def check_hpc_root(root: object, *, allow_production: bool = False, site: Site |
 
 
 def site_root(root: str, site: Site) -> str:
-    """``root`` for a leg on ``site``: under a cluster variable, a site synced with no other has a directory of its own.
+    """``root`` for a leg on ``site``: under a cluster variable, a site synced with no other has a root of its own.
 
     ``$SCRATCH`` may be one file system for several clusters, and a module is built for ``ag`` and for ``ac``
-    with one compiler, so one prefix. An absolute root is the site's own tree already.
+    with one compiler, so one prefix. Beside the shared root, not in it, where the packages are. An
+    absolute root is the site's own tree already.
     """
-    return f"{root}/{site.name}" if root.startswith("$") and site.sync_tag is None else root
+    return f"{root}-{site.name}" if root.startswith("$") and site.sync_tag is None else root
 
 
 def hpc_prefix(template: object, *, root: str, package: str, version: str) -> str:
@@ -369,9 +370,12 @@ def leg_id(kind: str, leg: Mapping[str, Any], compiler_inputs: Sequence[str]) ->
     return sanitise_id("-".join(p for p in parts if p))
 
 
-def job_key(package_name: str, tag_part: str, leg: str, sha: str) -> str:
-    """Package, tag, leg and commit: a rerun of rc2 can never meet an rc1 build's paths or names."""
-    return sanitise_id(f"{package_name}-{tag_part}-{leg}-{sha[:8]}")
+def job_key(package_name: str, tag_part: str, leg: str, sha: str, bundle_id: str = "") -> str:
+    """Package, tag, leg and commit: a rerun of rc2 can never meet an rc1 build's paths or names.
+
+    A bundle's commit does not say what is built: the commits of its projects are part of its key.
+    """
+    return sanitise_id("-".join(filter(None, (package_name, tag_part, leg, sha[:8], bundle_id))))
 
 
 def _leg_exclude(kind: str, leg: Mapping[str, Any], default: Sequence[str]) -> tuple[str, ...]:
@@ -396,6 +400,7 @@ def release_context(
     allow_production: bool = False,
     state: State = STATE_BUILD,
     hpc_root: str = DEFAULT_HPC_ROOT,
+    bundle_id: str = "",
 ) -> dict[str, Any]:
     mk = rm.m.matrices[kind]
     validate_leg(kind, leg, execution=mk.execution, allow_production=allow_production)
@@ -409,6 +414,7 @@ def release_context(
     # One repo may ship several packages (a server and a UI): a package leg may name its own.
     name = str(leg.get("package-name", rm.package_name))
     exclude = _leg_exclude(kind, leg, meta.exclude)
+    run_name = version.nightly or (version.tag_suffix if version.tag else "rehearsal")
     ctx: dict[str, Any] = {
         "mode": version.mode,
         "tag": version.tag or "",
@@ -418,14 +424,14 @@ def release_context(
         "cpack_generator": generator,
         "kind": kind,
         "leg_id": lid,
-        "job_key": job_key(
-            name, version.nightly or (version.tag_suffix if version.tag else "rehearsal"), lid, event.sha
-        ),
+        "job_key": job_key(name, run_name, lid, event.sha, bundle_id),
         "sha": event.sha,
         "head_sha": event.head_sha,
         "state": state,
         "exclude": list(exclude),
     }
+    if meta.bundle and channel != CHANNEL_HPC_MODULE:
+        raise ReleaseError(f"[matrix.{kind}] a bundle is released as HPC modules only, not on the {channel} channel")
     if version.mode == MODE_NIGHTLY and channel != CHANNEL_HPC_MODULE:
         raise ReleaseError(f"[matrix.{kind}] a nightly releases HPC modules only, not the {channel} channel")
     if channel == CHANNEL_HPC_MODULE:
@@ -532,10 +538,11 @@ def expand(
     *,
     allow_production: bool = False,
     hpc_root: str = DEFAULT_HPC_ROOT,
+    bundle_id: str = "",
 ) -> dict[str, list[dict[str, Any]]]:
     """Per kind, its legs with ``_release`` (state ``build``); no ``_resolved``.
 
-    ``hpc_root``: where the hpc-module legs install (their ``{root}``).
+    ``hpc_root``: where the hpc-module legs install (their ``{root}``). ``bundle_id``: of a bundle's projects.
     """
     out: dict[str, list[dict[str, Any]]] = {}
     seen: dict[str, str] = {}
@@ -552,7 +559,9 @@ def expand(
         for leg in mk.legs:
             if "_release" in leg or "_resolved" in leg:
                 raise ReleaseError(f"[matrix.{kind}] a leg may not set _release or _resolved itself")
-            ctx = release_context(rm, kind, leg, event, allow_production=allow_production, hpc_root=hpc_root)
+            ctx = release_context(
+                rm, kind, leg, event, allow_production=allow_production, hpc_root=hpc_root, bundle_id=bundle_id
+            )
             if (twin := seen.get(ctx["leg_id"])) is not None:
                 raise ReleaseError(f"[matrix.{kind}] two legs share the leg id {ctx['leg_id']!r} (also in {twin})")
             seen[ctx["leg_id"]] = kind
