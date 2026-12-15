@@ -492,6 +492,48 @@ def test_a_nightly_leaves_the_newest_seven(
     assert elsewhere.is_dir()
 
 
+@pytest.mark.parametrize("allow_production", [False, True])
+@pytest.mark.parametrize("link", ["package", "root"])
+def test_a_nightly_directory_reached_through_a_link_is_not_touched(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str, allow_production: bool
+) -> None:
+    """Another tree, production included: nothing is installed there, and nothing removed."""
+    nights = _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    target = tmp_path / "elsewhere"
+    theirs = [target / ("pkg" if link == "root" else "") / f"nightly-202601{day:02}" for day in range(1, 12)]
+    for path in theirs:
+        path.mkdir(parents=True)
+    at = nights if link == "package" else nights.parent
+    at.parent.mkdir(parents=True)
+    at.symlink_to(target, target_is_directory=True)
+    before = sorted(str(p) for p in target.rglob("*"))
+    with pytest.raises(CIError, match="through a link: nothing is installed or removed"):
+        _promote(setup, allow_production=allow_production)
+    assert sorted(str(p) for p in target.rglob("*")) == before
+
+
+def test_scratch_itself_may_be_a_link(setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "scratch").symlink_to(tmp_path / "real", target_is_directory=True)
+    _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    assert _promote(setup)["action"] == "promoted"
+
+
+def test_a_nightly_older_than_the_ones_kept_is_not_installed(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It would be removed at once, with a receipt that says promoted."""
+    nights = _nightly(setup, tmp_path, monkeypatch, "nightly-20261201")
+    for day in range(2, 9):
+        (nights / f"nightly-202612{day:02}").mkdir(parents=True)
+    with pytest.raises(CIError, match="nightly-20261201 is older than the newest 7 nightlies"):
+        _promote(setup)
+    assert len(list(nights.iterdir())) == 7
+    (nights / "nightly-20261208").rmdir()
+    assert _promote(setup)["action"] == "promoted"
+    assert (nights / "nightly-20261201").is_dir()
+
+
 def test_a_release_removes_no_nightly(setup: dict[str, Any]) -> None:
     old = [setup["prefix"].parents[2] / f"nightly-202601{day:02}" for day in range(1, 12)]
     for path in old:
@@ -504,11 +546,13 @@ def test_a_release_removes_no_nightly(setup: dict[str, Any]) -> None:
 def test_old_nightlies_that_cannot_be_removed_do_not_fail_the_promote(
     setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    nights = _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    for day in range(1, 8):
+        (nights / f"nightly-202612{day:02}").mkdir(parents=True)
     real = promote._run
 
     def run(conn: Any, script: str, what: str) -> str:
-        if what == "Removing old nightlies":
+        if what.startswith("Removing the old nightly"):
             raise CIError("no")
         return real(conn, script, what)
 
@@ -518,8 +562,8 @@ def test_old_nightlies_that_cannot_be_removed_do_not_fail_the_promote(
 
 
 def test_a_nightly_of_a_site_of_its_own_is_cleaned_there() -> None:
-    ctx = {"pkg_version": "nightly-20261215", "module": {"name": "pkg"}}
-    for site in ("", "/ag-batch"):
+    ctx: dict[str, Any] = {"pkg_version": "nightly-20261215", "module": {"name": "pkg"}}
+    for site in ("", "-ag-batch"):
         spec = f"{site}/pkg/nightly-20261215/GNU/15.2"
         ctx["prefix"] = f"$SCRATCH/cd-v3-nightly{spec}"
         assert promote.nightly_package_dir(ctx, f"/s/cd-v3-nightly{spec}") == f"/s/cd-v3-nightly{site}/pkg"
@@ -533,9 +577,10 @@ def test_a_nightly_of_a_site_of_its_own_is_cleaned_there() -> None:
         ("nightly-20261215", "$SCRATCH/cd-v3-nightly/pkg/nightly-20261215/a", "/s/pkg/nightly-20261215/b"),
         ("nightly-20261215", "$SCRATCH/cd-v3-nightly/pkg/nightly-20261215", "/s/other/nightly-20261215"),
         ("nightly-20261215", "$SCRATCH/cd-v3-nightly/pkg/nightly-20261215x", "/s/pkg/nightly-20261215x"),
+        ("nightly-20261215", "$SCRATCH/cd-v3-nightly/x/pkg/nightly-20261215", "/s/x/pkg/nightly-20261215"),
     ],
 )
 def test_only_a_nightlys_own_directory_is_ever_cleaned(version: str, spec: str, prefix: str) -> None:
     ctx = {"pkg_version": version, "prefix": spec, "module": {"name": "pkg"}}
-    with pytest.raises(CIError, match="no old nightly is removed"):
+    with pytest.raises(CIError, match="is not a nightly"):
         promote.nightly_package_dir(ctx, prefix)

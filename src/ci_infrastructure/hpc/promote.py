@@ -188,6 +188,8 @@ def promote(
     allow_production: bool = False,
 ) -> dict[str, Any]:
     """Promote ``build`` to ``prefix`` (both resolved on the cluster); the receipt."""
+    nightly = ctx.get("mode") == "nightly"
+    allow_production = allow_production and not nightly
     check_kill_switch(conn, lock_root)
     package = str(ctx["package_name"])
     with transfer.remote_lock(
@@ -206,6 +208,8 @@ def promote(
         # And so may a directory above the prefix have become a link into a production root.
         if not allow_production:
             check_no_production_alias(conn, prefix)
+        if nightly:
+            check_nightly_is_kept(conn, ctx, prefix)
         existing = release_tree.read_release_json(conn, prefix)
         if existing is not None:
             return _settle(existing, ctx, build, prefix)
@@ -214,45 +218,61 @@ def promote(
                 f"the build was skipped as {prefix} held this release, but {prefix} is empty now: re-run all jobs"
             )
         done = _install(conn, ctx=ctx, build=build, prefix=prefix, lock_root=lock_root, run_id=run_id, run=run)
-        if ctx.get("mode") == "nightly":
-            remove_old_nightlies(conn, ctx=ctx, prefix=prefix)
+        if nightly:
+            remove_old_nightlies(conn, ctx, prefix)
         return done
 
 
 def nightly_package_dir(ctx: Mapping[str, Any], prefix: str) -> str:
     """The directory holding every nightly of the package: ``prefix`` up to, not including, this night."""
     name, version = str(ctx["module"]["name"]), str(ctx["pkg_version"])
-    # A site of its own has a directory under the root (release.legs.site_root).
-    spec = re.compile(rf"{re.escape(NIGHTLY_HPC_ROOT)}(?:/[A-Za-z0-9_-]+)?/{re.escape(name)}/{version}(?P<tail>/.+)?")
+    # `-<site>`: the root of a site synced with no other (release.legs.site_root).
+    spec = re.compile(rf"{re.escape(NIGHTLY_HPC_ROOT)}(?:-[A-Za-z0-9_-]+)?/{re.escape(name)}/{version}(?P<tail>/.+)?")
     m = spec.fullmatch(str(ctx["prefix"])) if NIGHTLY_RE.fullmatch(version) else None
     if m is None or not prefix.endswith(m["tail"] or ""):
-        raise CIError(f"{ctx['prefix']} is not a nightly's prefix: no old nightly is removed")
-    night = prefix.removesuffix(m["tail"] or "")
-    path = PurePosixPath(night)
-    if path.name != version or path.parent.name != name:
-        raise CIError(f"{night} is not a nightly of {name}: no old nightly is removed")
-    return str(path.parent)
+        raise CIError(f"{ctx['prefix']} is not a nightly's prefix")
+    night = PurePosixPath(prefix.removesuffix(m["tail"] or ""))
+    if night.name != version or night.parent.name != name:
+        raise CIError(f"{night} is not a nightly of {name}")
+    return str(night.parent)
 
 
-def remove_old_nightlies(conn: Any, *, ctx: Mapping[str, Any], prefix: str, keep: int = NIGHTLIES_KEPT) -> None:
-    """Remove all but the newest ``keep`` nightlies of the package, by name; a link or any other name is left alone.
+def nightlies(conn: Any, ctx: Mapping[str, Any], prefix: str) -> tuple[str, list[str]]:
+    """The package's nightly directory and the nightlies in it, newest first: directories, never links.
 
-    Under the package's lock. The module is promoted by now, so a failure here is a warning.
+    Refused when the directory is reached through a link: promote installs and removes there.
     """
-    directory = shlex.quote(nightly_package_dir(ctx, prefix))
-    script = "\n".join(
-        [
-            f"cd {directory} || exit 1",
-            "for d in nightly-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do",
-            '  if [ -d "$d" ] && [ ! -L "$d" ]; then printf "%s\\n" "$d"; fi',
-            f"done | LC_ALL=C sort -r | tail -n +{keep + 1} | while IFS= read -r d; do",
-            '  echo "promote: removing the old nightly $d"',
-            '  chmod -R u+w "./$d" && rm -rf "./$d" || exit 1',
-            "done",
-        ]
+    directory = nightly_package_dir(ctx, prefix)
+    scratch = resolve_remote_path(conn, NIGHTLY_HPC_ROOT.split("/", 1)[0])
+    real = canonical_remote_path(conn, directory)
+    if real != canonical_remote_path(conn, scratch) + directory.removeprefix(scratch):
+        raise CIError(f"the nightly directory {directory} is {real}, through a link: nothing is installed or removed")
+    script = (
+        f"cd {shlex.quote(directory)} 2>/dev/null || exit 0; find . -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'"
     )
+    names = _run(conn, script, f"Listing the nightlies in {directory}").splitlines()
+    return directory, sorted((n for n in names if NIGHTLY_RE.fullmatch(n)), reverse=True)
+
+
+def check_nightly_is_kept(conn: Any, ctx: Mapping[str, Any], prefix: str, keep: int = NIGHTLIES_KEPT) -> None:
+    """Refuse a nightly that would be removed at once: ``keep`` newer ones are installed."""
+    directory, names = nightlies(conn, ctx, prefix)
+    version = str(ctx["pkg_version"])
+    if sum(n > version for n in names) >= keep:
+        raise CIError(f"{version} is older than the newest {keep} nightlies in {directory}, which are all that is kept")
+
+
+def remove_old_nightlies(conn: Any, ctx: Mapping[str, Any], prefix: str, keep: int = NIGHTLIES_KEPT) -> None:
+    """Remove all but the newest ``keep`` nightlies of the package, under its lock.
+
+    The module is promoted by now, so a failure here is a warning.
+    """
     try:
-        print(_run(conn, script, "Removing old nightlies"), end="")
+        directory, names = nightlies(conn, ctx, prefix)
+        for name in names[keep:]:
+            q = shlex.quote(f"{directory}/{name}")
+            _run(conn, f"chmod -R u+w {q} && rm -rf {q}", f"Removing the old nightly {directory}/{name}")
+            print(f"promote: removed the old nightly {directory}/{name}")
     except CIError as exc:
         print(f"::warning::{exc}")
 
@@ -413,6 +433,8 @@ def run_promote(
         except ReleaseError as exc:
             raise CIError(str(exc)) from exc
         print(f"{build.archive.name}: {members} members, safe to unpack; sha256 {build.sha256}, install-tested")
+    # A nightly has no business in a production tree, whatever the job allows.
+    allow_production = allow_production and ctx.get("mode") != "nightly"
     prefix = resolve_remote_path(conn, str(ctx["prefix"]))
     root = resolve_remote_path(conn, check_lock_root(lock_root))
     if build.archive is not None:
