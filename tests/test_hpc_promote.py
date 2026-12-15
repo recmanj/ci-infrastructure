@@ -517,6 +517,14 @@ def test_old_nightlies_that_cannot_be_removed_do_not_fail_the_promote(
     assert "::warning::no" in capsys.readouterr().out
 
 
+def test_a_nightly_of_a_site_of_its_own_is_cleaned_there() -> None:
+    ctx = {"pkg_version": "nightly-20261215", "module": {"name": "pkg"}}
+    for site in ("", "/ag-batch"):
+        spec = f"{site}/pkg/nightly-20261215/GNU/15.2"
+        ctx["prefix"] = f"$SCRATCH/cd-v3-nightly{spec}"
+        assert promote.nightly_package_dir(ctx, f"/s/cd-v3-nightly{spec}") == f"/s/cd-v3-nightly{site}/pkg"
+
+
 @pytest.mark.parametrize(
     ("version", "spec", "prefix"),
     [

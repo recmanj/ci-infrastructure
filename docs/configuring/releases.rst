@@ -190,7 +190,8 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
 - ``hpc-module`` (``execution = "hpc-atos"``): ``site`` (a troika site); ``modules``;
   ``install-prefix`` starts with ``{root}/{package}/{version}`` (then plain components, e.g.
   ``/GNU/8.5``), where ``{root}`` is the gate's ``hpc-root`` (default ``$SCRATCH/cd-v3-dry-run``,
-  expanded on the cluster), ``{package}`` the package name and ``{version}`` the tag as pushed
+  expanded on the cluster; followed there by the site for one that is synced with no other, as
+  ``ag-batch`` and ``lumi``), ``{package}`` the package name and ``{version}`` the tag as pushed
   (``2.5.0-rc1``; ``2.5.0-RC1`` stays as is, as in v2) or, in a rehearsal, the VERSION;
   ``install-test-command`` is relative to the prefix (``bin/...``).
 

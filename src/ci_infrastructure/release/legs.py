@@ -153,6 +153,15 @@ def check_hpc_root(root: object, *, allow_production: bool = False, site: Site |
     return str(root)
 
 
+def site_root(root: str, site: Site) -> str:
+    """``root`` for a leg on ``site``: under a cluster variable, a site synced with no other has a directory of its own.
+
+    ``$SCRATCH`` may be one file system for several clusters, and a module is built for ``ag`` and for ``ac``
+    with one compiler, so one prefix. An absolute root is the site's own tree already.
+    """
+    return f"{root}/{site.name}" if root.startswith("$") and site.sync_tag is None else root
+
+
 def hpc_prefix(template: object, *, root: str, package: str, version: str) -> str:
     """An HPC leg's install-prefix (``{root}/{package}/{version}[/...]``) for this release."""
     if not isinstance(template, str) or not template.startswith(HPC_PREFIX_HEAD):
@@ -428,7 +437,7 @@ def release_context(
             raise ReleaseError(f"release leg of {kind}: {exc}") from exc
         prefix = hpc_prefix(
             leg["install-prefix"],
-            root=check_hpc_root(hpc_root, allow_production=allow_production, site=site),
+            root=site_root(check_hpc_root(hpc_root, allow_production=allow_production, site=site), site),
             package=rm.package_name,
             version=hpc_version,
         )

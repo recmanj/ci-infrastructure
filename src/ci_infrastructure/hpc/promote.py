@@ -221,15 +221,16 @@ def promote(
 
 def nightly_package_dir(ctx: Mapping[str, Any], prefix: str) -> str:
     """The directory holding every nightly of the package: ``prefix`` up to, not including, this night."""
-    spec_head = f"{NIGHTLY_HPC_ROOT}/{ctx['module']['name']}/{ctx['pkg_version']}"
-    tail = str(ctx["prefix"]).removeprefix(spec_head)
-    ours = NIGHTLY_RE.fullmatch(str(ctx["pkg_version"])) and str(ctx["prefix"]).startswith(spec_head)
-    night = prefix.removesuffix(tail) if tail else prefix
-    if not ours or (tail and not tail.startswith("/")) or not prefix.endswith(tail):
+    name, version = str(ctx["module"]["name"]), str(ctx["pkg_version"])
+    # A site of its own has a directory under the root (release.legs.site_root).
+    spec = re.compile(rf"{re.escape(NIGHTLY_HPC_ROOT)}(?:/[A-Za-z0-9_-]+)?/{re.escape(name)}/{version}(?P<tail>/.+)?")
+    m = spec.fullmatch(str(ctx["prefix"])) if NIGHTLY_RE.fullmatch(version) else None
+    if m is None or not prefix.endswith(m["tail"] or ""):
         raise CIError(f"{ctx['prefix']} is not a nightly's prefix: no old nightly is removed")
+    night = prefix.removesuffix(m["tail"] or "")
     path = PurePosixPath(night)
-    if path.name != ctx["pkg_version"] or path.parent.name != ctx["module"]["name"]:
-        raise CIError(f"{night} is not a nightly of {ctx['module']['name']}: no old nightly is removed")
+    if path.name != version or path.parent.name != name:
+        raise CIError(f"{night} is not a nightly of {name}: no old nightly is removed")
     return str(path.parent)
 
 
