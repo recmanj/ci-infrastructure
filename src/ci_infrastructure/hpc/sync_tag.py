@@ -213,6 +213,9 @@ def run_sync_tag(
         return []
     if any(ctx.get("mode") == "rehearsal" for m in modules for ctx in m.legs):
         raise CIError("a rehearsal is never synced or tagged")
+    if any(ctx.get("mode") == "nightly" for m in modules for ctx in m.legs):
+        print("sync-tag: a nightly is never synced or tagged; nothing to do")
+        return []
     by_site: dict[str, list[dict[str, Any]]] = {}
     for leg in json.loads(legs_json)[kind]["include"]:
         if not (name := str(leg.get("site") or "")):

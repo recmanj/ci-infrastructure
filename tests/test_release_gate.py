@@ -288,6 +288,30 @@ def test_hpc_sites_sync_tag_could_not_finish_are_refused(
         _gate(tmp_path, kinds=["release-hpc"], ref=ref)
 
 
+def test_a_schedule_is_a_nightly_under_its_own_root(tmp_path: Path) -> None:
+    write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG)
+    nightly: dict[str, Any] = {
+        "event_name": "schedule",
+        "ref": "refs/heads/develop",
+        "today": "20261215",
+        "kinds": ["release-hpc"],
+    }
+    # Whatever root a release uses, production included.
+    result = _gate(tmp_path, hpc_root="/usr/local/apps", allow_production=True, **nightly)
+    [leg] = result.legs["release-hpc"]
+    ctx = leg["_release"]
+    assert (result.event.mode, result.publish, ctx["mode"]) == ("nightly", True, "nightly")
+    assert ctx["prefix"] == "$SCRATCH/cd-v3-nightly/pkg/nightly-20261215/GNU/8.5"
+    assert ctx["module"] == {"name": "pkg", "version": "nightly-20261215", "tag": ""} and ctx["sync_tag"] is False
+    assert ctx["job_key"].startswith("pkg-nightly-20261215-hpc-")
+    prov = result.provenance
+    assert (prov["nightly"], prov["tag"], prov["hpc_root"]) == ("nightly-20261215", None, "$SCRATCH/cd-v3-nightly")
+    with pytest.raises(ReleaseError, match="a nightly releases HPC modules only, not the rpm channel"):
+        _gate(tmp_path, **{**nightly, "kinds": ["release-rpm"]})
+    with pytest.raises(ReleaseError, match="is not YYYYMMDD"):
+        _gate(tmp_path, **{**nightly, "today": ""})
+
+
 # --- refusals ------------------------------------------------------------------------------------------------
 
 

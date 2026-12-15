@@ -127,7 +127,7 @@ def build_record(
 def summary(record: Mapping[str, Any]) -> str:
     prov = record.get("provenance") or {}
     lines = [
-        f"### Release {prov.get('tag') or '(rehearsal)'}: {record['status']}",
+        f"### Release {prov.get('tag') or prov.get('nightly') or '(rehearsal)'}: {record['status']}",
         "",
         f"mode `{prov.get('mode')}`, commit `{prov.get('sha')}`, CI {(prov.get('ci_run') or {}).get('url')}",
         "",

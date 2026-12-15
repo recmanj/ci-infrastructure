@@ -309,6 +309,16 @@ It releases ``HEAD`` of the manifest's clone, which must have no uncommitted cha
 repository URL of every rpm or deb leg's ``nexus-target``. Checks 5, 6 and 8 need a workflow run and are skipped, and the
 provenance records ``"standalone": true``. Inside GitHub Actions ``--standalone`` is refused.
 
+Nightlies
+~~~~~~~~~
+
+A ``schedule`` trigger in ``cd-v3.yml`` makes a *nightly* of the default branch: the HPC legs are
+built, tested and promoted as in a release, as version ``nightly-<UTC date>``, under
+``$SCRATCH/cd-v3-nightly`` of the deployer, whatever ``hpc-root`` a release uses. It is never synced
+or tagged, and takes no rpm or deb leg. After it installs a nightly, promote removes all but the
+newest seven of that package there: directories named ``nightly-<8 digits>``, nothing else.
+``gate --standalone --nightly`` makes one outside a workflow.
+
 Rehearsing from a branch
 ~~~~~~~~~~~~~~~~~~~~~~~~
 

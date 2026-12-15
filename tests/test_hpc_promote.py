@@ -452,3 +452,82 @@ def test_the_kill_switch_passes_only_on_a_clean_absent(tmp_path: Path) -> None:
     with pytest.raises(CIError, match="CD is disabled on this HPC"):
         promote.check_kill_switch(LocalConn(), str(tmp_path / "locks"))
     (tmp_path / "locks" / "DISABLED").unlink()  # dangling: the read-only cleanup would trip on it
+
+
+def _nightly(setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, night: str) -> Path:
+    """The leg as a nightly of ``night``, its $SCRATCH here; the directory of every nightly."""
+    monkeypatch.setenv("SCRATCH", str(tmp_path / "scratch"))
+    ctx = {
+        **setup["ctx"],
+        "mode": "nightly",
+        "pkg_version": night,
+        "prefix": f"$SCRATCH/cd-v3-nightly/pkg/{night}/GNU/8.5",
+        "module": {"name": "pkg", "version": night, "tag": ""},
+    }
+    setup["ctx"] = setup["leg"]["_release"] = ctx
+    build_dir(setup["build"], ctx)
+    return tmp_path / "scratch" / "cd-v3-nightly" / "pkg"
+
+
+def test_a_nightly_leaves_the_newest_seven(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nights = _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    for day in range(5, 15):
+        (nights / f"nightly-202612{day:02}" / "GNU" / "8.5").mkdir(parents=True)
+    # promote leaves its trees read-only.
+    (nights / "nightly-20261205" / "GNU" / "8.5").chmod(0o555)
+    # Nothing but a nightly's own directory goes: not a release, a look-alike, a file or a link's target.
+    for other in ("2.5.0-rc1", "nightly-2026120", "nightly-20261201-mine"):
+        (nights / other).mkdir()
+    (nights / "nightly-20261202").write_text("a file")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (nights / "nightly-20261203").symlink_to(elsewhere, target_is_directory=True)
+    assert _promote(setup)["action"] == "promoted"
+    assert sorted(p.name for p in nights.iterdir()) == sorted(
+        [f"nightly-202612{day:02}" for day in range(9, 16)]
+        + ["2.5.0-rc1", "nightly-2026120", "nightly-20261201-mine", "nightly-20261202", "nightly-20261203"]
+    )
+    assert elsewhere.is_dir()
+
+
+def test_a_release_removes_no_nightly(setup: dict[str, Any]) -> None:
+    old = [setup["prefix"].parents[2] / f"nightly-202601{day:02}" for day in range(1, 12)]
+    for path in old:
+        path.mkdir(parents=True)
+    build_dir(setup["build"], setup["ctx"])
+    _promote(setup)
+    assert all(path.is_dir() for path in old)
+
+
+def test_old_nightlies_that_cannot_be_removed_do_not_fail_the_promote(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    real = promote._run
+
+    def run(conn: Any, script: str, what: str) -> str:
+        if what == "Removing old nightlies":
+            raise CIError("no")
+        return real(conn, script, what)
+
+    monkeypatch.setattr(promote, "_run", run)
+    assert _promote(setup)["action"] == "promoted"
+    assert "::warning::no" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("version", "spec", "prefix"),
+    [
+        ("2.5.0-rc1", "$SCRATCH/cd-v3-nightly/pkg/2.5.0-rc1", "/s/cd-v3-nightly/pkg/2.5.0-rc1"),
+        ("nightly-20261215", "/usr/local/apps/pkg/nightly-20261215", "/usr/local/apps/pkg/nightly-20261215"),
+        ("nightly-20261215", "$SCRATCH/cd-v3-nightly/pkg/nightly-20261215/a", "/s/pkg/nightly-20261215/b"),
+        ("nightly-20261215", "$SCRATCH/cd-v3-nightly/pkg/nightly-20261215", "/s/other/nightly-20261215"),
+        ("nightly-20261215", "$SCRATCH/cd-v3-nightly/pkg/nightly-20261215x", "/s/pkg/nightly-20261215x"),
+    ],
+)
+def test_only_a_nightlys_own_directory_is_ever_cleaned(version: str, spec: str, prefix: str) -> None:
+    ctx = {"pkg_version": version, "prefix": spec, "module": {"name": "pkg"}}
+    with pytest.raises(CIError, match="no old nightly is removed"):
+        promote.nightly_package_dir(ctx, prefix)

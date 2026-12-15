@@ -9,7 +9,8 @@ Only ``-rcN`` is a prerelease; ``-alpha``, ``-beta`` and the like are not releas
 
 - release: tag ``2.5.1``, rpm and deb ``2.5.1-1``, VERSION ``2.5.1``;
 - prerelease: tag ``2.5.1-rc1`` (or ``-RC1``), rpm and deb ``2.5.1~rc1-1``, VERSION ``2.5.1``;
-- rehearsal: no tag, rpm and deb ``2.5.1-1`` (never published), VERSION ``2.5.1``.
+- rehearsal: no tag, rpm and deb ``2.5.1-1`` (never published), VERSION ``2.5.1``;
+- nightly: no tag, an HPC module only, under ``nightly-20261215``.
 
 The rc package sorts before the release (``~``, in rpm and dpkg alike). v2 published rc packages
 under the plain VERSION.
@@ -26,10 +27,13 @@ import yaml
 
 from . import ReleaseError
 
-Mode = Literal["release", "prerelease", "rehearsal"]
+Mode = Literal["release", "prerelease", "rehearsal", "nightly"]
 MODE_RELEASE: Final[Mode] = "release"
 MODE_PRERELEASE: Final[Mode] = "prerelease"
 MODE_REHEARSAL: Final[Mode] = "rehearsal"
+MODE_NIGHTLY: Final[Mode] = "nightly"
+#: A nightly's version: its UTC date. promote removes old ones by this name.
+NIGHTLY_RE: Final = re.compile(r"nightly-[0-9]{8}")
 
 _NUM: Final = r"(?:0|[1-9][0-9]*)"
 _CMAKE_PROJECT_VERSION_RE: Final = re.compile(r"project\s*\([^)]*?\bVERSION\s+([0-9]+(?:\.[0-9]+){1,3})", re.I | re.S)
@@ -54,9 +58,13 @@ class ReleaseVersion:
     base: str
     rc: int | None = None
     tag: str | None = None
+    #: ``nightly-YYYYMMDD`` for a scheduled run.
+    nightly: str | None = None
 
     @property
     def mode(self) -> Mode:
+        if self.nightly is not None:
+            return MODE_NIGHTLY
         if self.tag is None:
             return MODE_REHEARSAL
         return MODE_RELEASE if self.rc is None else MODE_PRERELEASE
@@ -74,6 +82,11 @@ class ReleaseVersion:
     @property
     def pypi_version(self) -> str:
         return self.base if self.rc is None else f"{self.base}rc{self.rc}"
+
+    @property
+    def hpc_version(self) -> str:
+        """The module's version and directory: the tag as pushed, the night, or a rehearsal's project version."""
+        return self.nightly or self.tag or self.base
 
     @property
     def tag_suffix(self) -> str:
@@ -126,3 +139,11 @@ def rehearsal_version(project_version: str, *, parts: int = 3) -> ReleaseVersion
     if not re.fullmatch(r"\.".join([_NUM] * parts), project_version):
         raise ReleaseError(f"project version {project_version!r} is not {parts} dot-separated numbers")
     return ReleaseVersion(base=project_version)
+
+
+def nightly_version(project_version: str, date: str) -> ReleaseVersion:
+    """A scheduled run's version; ``date`` is YYYYMMDD. The project version is not held to a shape: it names nothing."""
+    name = f"nightly-{date}"
+    if not NIGHTLY_RE.fullmatch(name):
+        raise ReleaseError(f"nightly date {date!r} is not YYYYMMDD")
+    return ReleaseVersion(base=project_version, nightly=name)

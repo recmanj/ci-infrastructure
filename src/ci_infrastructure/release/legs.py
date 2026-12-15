@@ -33,7 +33,7 @@ from ..manifest import validate as validate_manifest
 from . import ReleaseError
 from .cpack import HEREDOC_DELIMITER, Generator, cpack_overrides, deb_filename, exclude_script, rpm_filename
 from .detect import ReleaseEvent
-from .version import MODE_RELEASE, PACKAGE_RELEASE
+from .version import MODE_NIGHTLY, MODE_RELEASE, PACKAGE_RELEASE
 
 State = Literal["build", "already-published"]
 STATE_BUILD: Final[State] = "build"
@@ -84,6 +84,8 @@ TRUSTED_REGISTRY: Final = "eccr.ecmwf.int/"
 #: Where HPC modules are installed unless the gate is given another root: a dry-run tree of the
 #: troika user's scratch, never the production module tree. Expanded on the cluster.
 DEFAULT_HPC_ROOT: Final = "$SCRATCH/cd-v3-dry-run"
+#: Where nightlies go, whatever hpc-root a release uses; promote keeps the newest few there.
+NIGHTLY_HPC_ROOT: Final = "$SCRATCH/cd-v3-nightly"
 #: An HPC leg's install-prefix starts with this; the rest is the leg's own (e.g. ``/GNU/8.5``).
 HPC_PREFIX_HEAD: Final = "{root}/{package}/{version}"
 
@@ -407,16 +409,19 @@ def release_context(
         "cpack_generator": generator,
         "kind": kind,
         "leg_id": lid,
-        "job_key": job_key(name, version.tag_suffix if version.tag else "rehearsal", lid, event.sha),
+        "job_key": job_key(
+            name, version.nightly or (version.tag_suffix if version.tag else "rehearsal"), lid, event.sha
+        ),
         "sha": event.sha,
         "head_sha": event.head_sha,
         "state": state,
         "exclude": list(exclude),
     }
+    if version.mode == MODE_NIGHTLY and channel != CHANNEL_HPC_MODULE:
+        raise ReleaseError(f"[matrix.{kind}] a nightly releases HPC modules only, not the {channel} channel")
     if channel == CHANNEL_HPC_MODULE:
-        # The version directory and module version: the tag as pushed, as v2 names them (``2.5.0-rc1``,
-        # ``2.5.0-RC1``); the project version for a rehearsal, which installs nothing.
-        hpc_version = version.tag or version.base
+        # The version directory and module version, as v2 names them (``2.5.0-rc1``, ``2.5.0-RC1``).
+        hpc_version = version.hpc_version
         try:
             site = site_named(str(leg["site"]))
         except CIError as exc:
@@ -439,8 +444,8 @@ def release_context(
                 "version": hpc_version,
                 "tag": "new" if version.mode == MODE_RELEASE else "",
             },
-            # False: the site has no such step, and release-record says so.
-            "sync_tag": site.sync_tag is not None,
+            # False: the site has no such step, or a nightly, which never gets one; release-record says so.
+            "sync_tag": site.sync_tag is not None and version.mode != MODE_NIGHTLY,
             "cpack_overrides": "",
             "exclude_script": "",
             "install_test_packages": [],

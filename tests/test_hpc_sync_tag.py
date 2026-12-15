@@ -428,6 +428,18 @@ def test_a_rehearsal_is_never_synced(tmp_path: Path) -> None:
         _run(tmp_path, _gate_json(leg))
 
 
+def test_a_nightly_has_nothing_to_sync_and_connects_nowhere(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    leg = hpc_leg(tmp_path)
+    leg["_release"]["mode"] = "nightly"
+    assert (
+        sync_tag.run_sync_tag(
+            lambda _site: pytest.fail("connected"), legs_json=_gate_json(leg), kind="release-hpc", lock_root="$HOME/l"
+        )
+        == []
+    )
+    assert "a nightly is never synced or tagged" in capsys.readouterr().out
+
+
 def test_no_hpc_legs_is_nothing_to_do(tmp_path: Path) -> None:
     result = CliRunner().invoke(orchestrate.main, ["sync-tag", "--legs", '{"release-rpm": {"include": []}}'])
     assert result.exit_code == 0, result.output

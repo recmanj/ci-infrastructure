@@ -39,13 +39,16 @@ from .._errors import CIError
 from .._github_api import write_outputs
 from ..release import ReleaseError
 from ..release.archive import check_archive
-from ..release.legs import check_install_prefix
+from ..release.legs import NIGHTLY_HPC_ROOT, check_install_prefix
+from ..release.version import NIGHTLY_RE
 from . import release_tree, transfer
 from .release_tree import LocalBuild
 from .site import resolve_remote_path
 from .sites import production_roots
 
 DEFAULT_LOCK_ROOT: Final = "$HOME/.cd-locks"
+#: How many nightlies of a package stay installed.
+NIGHTLIES_KEPT: Final = 7
 DEFAULT_LOCK_TIMEOUT: Final = 1800
 DEFAULT_LOCK_STALE_MINUTES: Final = 120
 #: A file of this name in the lock root stops every promote and sync/tag on this HPC.
@@ -210,7 +213,47 @@ def promote(
             raise CIError(
                 f"the build was skipped as {prefix} held this release, but {prefix} is empty now: re-run all jobs"
             )
-        return _install(conn, ctx=ctx, build=build, prefix=prefix, lock_root=lock_root, run_id=run_id, run=run)
+        done = _install(conn, ctx=ctx, build=build, prefix=prefix, lock_root=lock_root, run_id=run_id, run=run)
+        if ctx.get("mode") == "nightly":
+            remove_old_nightlies(conn, ctx=ctx, prefix=prefix)
+        return done
+
+
+def nightly_package_dir(ctx: Mapping[str, Any], prefix: str) -> str:
+    """The directory holding every nightly of the package: ``prefix`` up to, not including, this night."""
+    spec_head = f"{NIGHTLY_HPC_ROOT}/{ctx['module']['name']}/{ctx['pkg_version']}"
+    tail = str(ctx["prefix"]).removeprefix(spec_head)
+    ours = NIGHTLY_RE.fullmatch(str(ctx["pkg_version"])) and str(ctx["prefix"]).startswith(spec_head)
+    night = prefix.removesuffix(tail) if tail else prefix
+    if not ours or (tail and not tail.startswith("/")) or not prefix.endswith(tail):
+        raise CIError(f"{ctx['prefix']} is not a nightly's prefix: no old nightly is removed")
+    path = PurePosixPath(night)
+    if path.name != ctx["pkg_version"] or path.parent.name != ctx["module"]["name"]:
+        raise CIError(f"{night} is not a nightly of {ctx['module']['name']}: no old nightly is removed")
+    return str(path.parent)
+
+
+def remove_old_nightlies(conn: Any, *, ctx: Mapping[str, Any], prefix: str, keep: int = NIGHTLIES_KEPT) -> None:
+    """Remove all but the newest ``keep`` nightlies of the package, by name; a link or any other name is left alone.
+
+    Under the package's lock. The module is promoted by now, so a failure here is a warning.
+    """
+    directory = shlex.quote(nightly_package_dir(ctx, prefix))
+    script = "\n".join(
+        [
+            f"cd {directory} || exit 1",
+            "for d in nightly-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do",
+            '  if [ -d "$d" ] && [ ! -L "$d" ]; then printf "%s\\n" "$d"; fi',
+            f"done | LC_ALL=C sort -r | tail -n +{keep + 1} | while IFS= read -r d; do",
+            '  echo "promote: removing the old nightly $d"',
+            '  chmod -R u+w "./$d" && rm -rf "./$d" || exit 1',
+            "done",
+        ]
+    )
+    try:
+        print(_run(conn, script, "Removing old nightlies"), end="")
+    except CIError as exc:
+        print(f"::warning::{exc}")
 
 
 def _install(

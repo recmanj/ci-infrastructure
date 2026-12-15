@@ -9,6 +9,7 @@ Checks, in order; the first that fails refuses the release:
 1. The kill switch (``CD_KILL_SWITCH=on``).
 2. The event: a release tag push; or a rehearsal, from a same-repo pull request labelled
    ``approved-for-cd`` or a push of a ``cd-rehearsal/<name>`` branch (never the default branch).
+   A ``schedule`` event is a nightly: its HPC modules go under ``$SCRATCH/cd-v3-nightly``.
    A push that deletes its ref is refused.
 3. ``release`` mode needs allow-production.
 4. The tag names the project's VERSION.
@@ -49,6 +50,7 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -60,7 +62,7 @@ from .._github_api import IN_PROGRESS_STATUSES, JSON, gh_api_rest, write_outputs
 from ..hpc.sites import plans_for
 from . import ReleaseError, legs, nexus
 from .detect import REHEARSAL_BRANCH_PREFIX, ReleaseEvent, classify
-from .version import MODE_REHEARSAL, MODE_RELEASE, check_tag_matches_version, read_project_version
+from .version import MODE_NIGHTLY, MODE_REHEARSAL, MODE_RELEASE, check_tag_matches_version, read_project_version
 
 CI_WORKFLOW: Final = "ci.yml"
 CI_WORKFLOW_PATH: Final = f".github/workflows/{CI_WORKFLOW}"
@@ -96,6 +98,8 @@ class GateInputs:
     hpc_root: str = legs.DEFAULT_HPC_ROOT
     #: Outside a workflow run: no CI run, earlier runs or workflow file to check.
     standalone: bool = False
+    #: The UTC date, YYYYMMDD: names a nightly.
+    today: str = ""
     #: ``user:token`` for the Nexus probe; never in an output or the provenance.
     nexus_auth: str = field(default="", repr=False)
 
@@ -299,6 +303,7 @@ def run_gate(
         project_version=project_version,
         tag_prefix=meta.tag_prefix,
         version_parts=meta.version_parts,
+        today=inp.today,
     )
     print(
         f"mode: {event.mode}; commit {event.sha}"
@@ -345,7 +350,11 @@ def run_gate(
     if problems:
         raise ReleaseError("the release workflow breaks the rules check-cd-workflow enforces:\n" + "\n".join(problems))
     # 9
-    expanded = legs.expand(rm, inp.kinds, event, allow_production=inp.allow_production, hpc_root=inp.hpc_root)
+    nightly = event.mode == MODE_NIGHTLY
+    hpc_root = legs.NIGHTLY_HPC_ROOT if nightly else inp.hpc_root
+    expanded = legs.expand(
+        rm, inp.kinds, event, allow_production=inp.allow_production and not nightly, hpc_root=hpc_root
+    )
     hpc_sites = [
         str(leg["site"])
         for kl in expanded.values()
@@ -377,6 +386,7 @@ def run_gate(
         "mode": event.mode,
         "ref": inp.ref,
         "tag": event.version.tag,
+        "nightly": event.version.nightly,
         "version": event.version.base,
         "sha": event.sha,
         "head_sha": event.head_sha,
@@ -394,7 +404,7 @@ def run_gate(
                 if leg.get(k)
             }
         ),
-        "hpc_root": inp.hpc_root
+        "hpc_root": hpc_root
         if any(leg["_release"]["channel"] == legs.CHANNEL_HPC_MODULE for kl in expanded.values() for leg in kl)
         else None,
         "legs": {
@@ -405,7 +415,7 @@ def run_gate(
     return GateResult(event=event, legs=expanded, source_deps=deps, provenance=provenance)
 
 
-def standalone_event(repo_root: Path, tag: str | None) -> tuple[str, str]:
+def standalone_event(repo_root: Path, tag: str | None, *, nightly: bool = False) -> tuple[str, str]:
     """The ref and commit a standalone gate releases: HEAD of a clean clone, as a tag or a rehearsal."""
 
     def git(*args: str) -> str:
@@ -417,6 +427,8 @@ def standalone_event(repo_root: Path, tag: str | None) -> tuple[str, str]:
     if dirty := git("status", "--porcelain"):
         raise ReleaseError(f"{repo_root} has uncommitted changes; a release builds a commit:\n{dirty}")
     sha = git("rev-parse", "HEAD")
+    if nightly:
+        return f"refs/heads/{git('rev-parse', '--abbrev-ref', 'HEAD')}", sha
     ref = f"refs/tags/{tag}" if tag else f"refs/heads/{REHEARSAL_BRANCH_PREFIX}standalone"
     return ref, sha
 
@@ -444,6 +456,7 @@ def _write_json(result: GateResult, out: Path) -> None:
 )
 @click.option("--standalone", is_flag=True, help="Outside a workflow run: release HEAD of the manifest's clone.")
 @click.option("--tag", default=None, help="With --standalone: the release tag; without it, a rehearsal.")
+@click.option("--nightly", is_flag=True, help="With --standalone: a nightly, as a schedule event makes.")
 @click.option("--repository", default=None, help="With --standalone: owner/name, for the provenance.")
 @click.option(
     "--out", type=click.Path(path_type=Path), default=None, help="With --standalone: write the outputs here as JSON."
@@ -459,6 +472,7 @@ def main(
     hpc_root: str,
     standalone: bool,
     tag: str | None,
+    nightly: bool,
     repository: str | None,
     out: Path | None,
 ) -> None:
@@ -477,9 +491,11 @@ def main(
             raise ReleaseError("--standalone is refused in a workflow run: the gate checks the run there")
         if not repository or out is None:
             raise ReleaseError("--standalone needs --repository and --out")
-        event_name, (ref, sha) = "push", standalone_event(repo_root, tag)
-    elif tag or repository or out:
-        raise ReleaseError("--tag, --repository and --out go with --standalone")
+        if tag and nightly:
+            raise ReleaseError("--nightly takes no --tag")
+        event_name, (ref, sha) = "schedule" if nightly else "push", standalone_event(repo_root, tag, nightly=nightly)
+    elif tag or nightly or repository or out:
+        raise ReleaseError("--tag, --nightly, --repository and --out go with --standalone")
     else:
         event_name, ref, sha = env.get("GITHUB_EVENT_NAME", ""), env.get("GITHUB_REF", ""), env.get("GITHUB_SHA", "")
         repository = env.get("GITHUB_REPOSITORY", "")
@@ -505,6 +521,7 @@ def main(
         allow_refs=allow_refs,
         hpc_root=hpc_root,
         standalone=standalone,
+        today=datetime.now(UTC).strftime("%Y%m%d"),
         nexus_auth=nexus_auth,
     )
     token = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")

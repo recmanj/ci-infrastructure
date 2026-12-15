@@ -9,6 +9,7 @@
   (the merge commit) and records the PR head, which is what PR CI is matched on.
 - A push of a ``cd-rehearsal/<name>`` branch, not the default branch: ``rehearsal`` with no pull
   request. It builds the pushed commit, which is also what CI is matched on.
+- A ``schedule`` event: ``nightly``, of the default branch, the only one GitHub schedules.
 - A push that deletes its ref is refused: GitHub runs it on the default branch's commit.
 - Anything else is refused.
 """
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from . import ReleaseError
-from .version import ReleaseVersion, parse_tag, rehearsal_version
+from .version import ReleaseVersion, nightly_version, parse_tag, rehearsal_version
 
 REHEARSAL_LABEL: Final = "approved-for-cd"
 #: The branches whose push starts a rehearsal; the gate and check-cd-workflow both hold to it.
@@ -56,7 +57,10 @@ def classify(
     project_version: str,
     tag_prefix: str = "",
     version_parts: int = 3,
+    today: str = "",
 ) -> ReleaseEvent:
+    if event_name == "schedule":
+        return ReleaseEvent(version=nightly_version(project_version, today), sha=sha, head_sha=sha)
     if event_name == "push":
         if payload.get("deleted"):
             raise ReleaseError(f"a push deleting {ref!r} is not a release")
