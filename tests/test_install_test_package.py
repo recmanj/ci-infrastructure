@@ -110,6 +110,7 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
         "OUTPUT_DIR": str(tmp_path / "itest"),
         "OS_RELEASE": str(os_release),
         "INSTALL_TEST_PACKAGES": "epel-release",
+        "INSTALL_TEST_REPOS": "",
         "INSTALL_TEST_APT_SOURCES": "",
     }
 
@@ -322,6 +323,30 @@ APT_SOURCES: Final = [
     f"deb [check-valid-until=no] {SNAPSHOT}/debian/20260815T000000Z bullseye main",
     f"deb [check-valid-until=no] {SNAPSHOT}/debian-security/20260815T000000Z bullseye-security main",
 ]
+
+
+def test_the_legs_repos_are_on_for_the_package_alone(tmp_path: Path) -> None:
+    """epel-release may bring a repository of the list, which dnf would not know before."""
+    result = _run({**_setup(tmp_path), "INSTALL_TEST_REPOS": "powertools epel-testing"}, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "dnf.log").read_text().splitlines() == [
+        "dnf -y install epel-release",
+        f"dnf -y --enablerepo=powertools --enablerepo=epel-testing install binutils ./{FILENAME}",
+    ]
+    receipt: dict[str, Any] = json.loads((tmp_path / "itest" / "itest-rpm-rocky-9-gxx-11.json").read_text())
+    assert receipt["install_test_repos"] == ["powertools", "epel-testing"]
+
+
+@pytest.mark.parametrize("bad", ["*", "-x", "a,b", "https://example.org/x", "powertools\nx"])
+def test_an_install_test_repo_that_is_no_id_is_refused(tmp_path: Path, bad: str) -> None:
+    result = _run({**_setup(tmp_path), "INSTALL_TEST_REPOS": bad}, tmp_path)
+    assert result.returncode != 0 and "install-test-repos" in result.stderr
+    assert not (tmp_path / "dnf.log").exists()
+
+
+def test_a_deb_install_test_takes_no_repos(tmp_path: Path) -> None:
+    result = _run({**_as_deb(_setup(tmp_path), tmp_path), "INSTALL_TEST_REPOS": "powertools"}, tmp_path)
+    assert result.returncode != 0 and "an rpm install test takes" in result.stderr
 
 
 def _apt_etc(tmp_path: Path) -> Path:

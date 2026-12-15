@@ -65,6 +65,8 @@ _ARCHES: Final[Mapping[str, frozenset[str]]] = {
 #: A distribution package an install test installs first: a name, never an option, a file or apt's
 #: ``name+`` / ``name-``.
 _DISTRO_PACKAGE_RE: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.+_-]*[A-Za-z0-9])?$")
+#: A dnf repository the image knows but leaves off: an id, never a glob or a URL.
+_DNF_REPO_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: One apt source an install test may be given: a signed binary source on one of Debian's own hosts.
 #: The only option is ``check-valid-until=no``, which a dated snapshot or the archive needs; never
 #: ``trusted=yes``. No comma: the sample joins the lines with one.
@@ -229,7 +231,7 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
             f"({_PACKAGE_NAME_RE.pattern}); an HPC module is named by [release] package-name"
         )
     if channel == CHANNEL_HPC_MODULE:
-        for key in ("install-test-packages", "install-test-apt-sources"):
+        for key in ("install-test-packages", "install-test-repos", "install-test-apt-sources"):
             if key in leg:
                 raise ReleaseError(f"[matrix.{kind}] {key}: an HPC install test loads modules, installs nothing")
         _require_token(kind, leg, "site")
@@ -261,6 +263,7 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
             f"({', '.join(sorted(_ARCHES[channel]))})"
         )
     install_test_packages(kind, leg)
+    install_test_repos(kind, leg)
     install_test_apt_sources(kind, leg)
     check_install_prefix(leg.get("install-prefix"), allow_production=allow_production)
 
@@ -276,6 +279,18 @@ def install_test_packages(kind: str, leg: Mapping[str, Any]) -> list[str]:
             f"{_DISTRO_PACKAGE_RE.pattern} and not a .rpm or .deb file"
         )
     return list(names)
+
+
+def install_test_repos(kind: str, leg: Mapping[str, Any]) -> list[str]:
+    """The repositories of its image an rpm leg's install test switches on (``powertools`` on Rocky 8)."""
+    repos = leg.get("install-test-repos", [])
+    if repos and leg.get("channel") != CHANNEL_RPM:
+        raise ReleaseError(f"[matrix.{kind}] install-test-repos: only an rpm leg installs with dnf")
+    if not isinstance(repos, list) or not all(isinstance(r, str) and _DNF_REPO_RE.fullmatch(r) for r in repos):
+        raise ReleaseError(
+            f"[matrix.{kind}] install-test-repos {repos!r}: a list of dnf repository ids, each {_DNF_REPO_RE.pattern}"
+        )
+    return list(repos)
 
 
 def install_test_apt_sources(kind: str, leg: Mapping[str, Any]) -> list[str]:
@@ -429,6 +444,7 @@ def release_context(
             "cpack_overrides": "",
             "exclude_script": "",
             "install_test_packages": [],
+            "install_test_repos": [],
             "install_test_apt_sources": [],
             # ecbuild sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library linked from a loaded
             # module (Qt, a shared Boost, Python) lands in the RUNPATH; the site's modules live here.
@@ -467,6 +483,7 @@ def release_context(
             # install-test-package checks a package's RUNPATH against its prefix alone.
             "runpath_roots": [],
             "install_test_packages": install_test_packages(kind, leg),
+            "install_test_repos": install_test_repos(kind, leg),
             "install_test_apt_sources": install_test_apt_sources(kind, leg),
         }
     ctx["prefix_sh"] = prefix_shell_word(prefix)

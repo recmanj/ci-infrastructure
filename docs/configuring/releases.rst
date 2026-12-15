@@ -169,6 +169,9 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
   repositories before the package, on its own, e.g. ``["epel-release"]`` where a dependency comes
   from EPEL. Package names only (letters, digits and ``.+_-``, starting and ending with a letter or
   digit, no ``.rpm`` or ``.deb``): no option, file or repository URL.
+  Optionally ``install-test-repos``: repositories the install-test image knows but leaves off,
+  switched on for the package's own install, e.g. ``["powertools"]`` on Rocky 8. Whoever installs
+  the package needs them too.
   Optionally ``package-name``, for a repo that ships more than one package (a server and a UI,
   each leg with its own preset in ``options``); the default is ``[release] package-name``.
   Such a leg may also carry its own ``exclude``, which replaces ``[release] exclude`` for it:

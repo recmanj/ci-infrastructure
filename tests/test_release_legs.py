@@ -199,6 +199,28 @@ def test_an_hpc_leg_takes_no_install_test_packages(tmp_path: Path) -> None:
         _hpc(tmp_path, leg=HPC_LEG + 'install-test-packages = ["epel-release"]\n')
 
 
+def test_an_rpm_legs_repos_reach_the_release_context(tmp_path: Path) -> None:
+    for n, (line, repos) in enumerate([("", []), ('install-test-repos = ["powertools"]\n', ["powertools"])]):
+        rm = legs.load(write_release_repo(tmp_path / str(n), leg=RPM_LEG + line))
+        [leg] = legs.expand(rm, ["release-rpm"], _event())["release-rpm"]
+        assert leg["_release"]["install_test_repos"] == repos
+
+
+@pytest.mark.parametrize("value", ['"powertools"', '["*"]', '["-x"]', '["a b"]', '["https://example.org/x"]', "[1]"])
+def test_install_test_repos_are_repository_ids(tmp_path: Path, value: str) -> None:
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + f"install-test-repos = {value}\n"))
+    with pytest.raises(ReleaseError, match="a list of dnf repository ids"):
+        legs.expand(rm, ["release-rpm"], _event())
+
+
+def test_only_an_rpm_leg_takes_repos(tmp_path: Path) -> None:
+    repos = 'install-test-repos = ["powertools"]\n'
+    with pytest.raises(ReleaseError, match="only an rpm leg installs with dnf"):
+        _deb(tmp_path, leg=DEB_LEG + repos)
+    with pytest.raises(ReleaseError, match="install-test-repos: an HPC install test loads modules"):
+        _hpc(tmp_path / "hpc", leg=HPC_LEG + repos)
+
+
 APT_SOURCE: Final = (
     "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20260815T000000Z"
     " bullseye-security main"

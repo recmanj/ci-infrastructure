@@ -36,6 +36,12 @@ inputs:
       e.g. epel-release where the package's dependencies come from EPEL. Names only.
     required: false
     default: ''
+  install-test-repos:
+    description: >-
+      Repositories the image knows but leaves off (_release.install_test_repos, space-separated),
+      switched on for the package's own install, e.g. powertools on Rocky 8. An rpm only.
+    required: false
+    default: ''
   install-test-apt-sources:
     description: >-
       apt sources that replace the image's own (_release.install_test_apt_sources, comma-separated),
@@ -66,6 +72,7 @@ runs:
         PREFIX: ${{ inputs.prefix }}
         SMOKE_COMMAND: ${{ inputs.smoke-command }}
         INSTALL_TEST_PACKAGES: ${{ inputs.install-test-packages }}
+        INSTALL_TEST_REPOS: ${{ inputs.install-test-repos }}
         INSTALL_TEST_APT_SOURCES: ${{ inputs.install-test-apt-sources }}
         LEG_ID: ${{ inputs.leg-id }}
         IMAGE: ${{ inputs.image }}
@@ -95,9 +102,9 @@ runs:
           *) echo "::error::install-test-package installs rpms and debs only: $FILENAME" >&2; exit 1 ;;
         esac
         # `read` takes one line: a second would be dropped unchecked, and so not installed.
-        case "$INSTALL_TEST_PACKAGES$INSTALL_TEST_APT_SOURCES" in
+        case "$INSTALL_TEST_PACKAGES$INSTALL_TEST_REPOS$INSTALL_TEST_APT_SOURCES" in
           *$'\n'*)
-            echo "::error::install-test-packages and install-test-apt-sources are one line each" >&2
+            echo "::error::install-test-packages, install-test-repos and install-test-apt-sources are one line each" >&2
             exit 1
             ;;
         esac
@@ -108,6 +115,15 @@ runs:
             echo "::error::install-test-packages: $name is not a distribution package name" >&2
             exit 1
           fi
+        done
+        read -r -a repos <<<"$INSTALL_TEST_REPOS"
+        enable_repos=()
+        for name in "${repos[@]}"; do
+          if [ "$format" != rpm ] || ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::install-test-repos: not a repository id an rpm install test takes: $name" >&2
+            exit 1
+          fi
+          enable_repos+=("--enablerepo=$name")
         done
         # As release/legs.py checks them: signed binary sources on Debian's own hosts.
         apt_sources=()
@@ -181,7 +197,7 @@ runs:
             dnf -y install "${preinstall[@]}"
           fi
           not_installed
-          dnf -y install binutils "./$FILENAME"
+          dnf -y "${enable_repos[@]}" install binutils "./$FILENAME"
         else
           export DEBIAN_FRONTEND=noninteractive
           if [ "${#apt_sources[@]}" -gt 0 ]; then
@@ -253,6 +269,10 @@ runs:
         for name in "${preinstall[@]}"; do
           preinstalled+="${preinstalled:+, }$(ci_release_json "$name")"
         done
+        repos_json=""
+        for name in "${repos[@]}"; do
+          repos_json+="${repos_json:+, }$(ci_release_json "$name")"
+        done
         {
           printf '{\n  "leg_id": %s,\n' "$(ci_release_json "$LEG_ID")"
           printf '  "filename": %s,\n' "$(ci_release_json "$FILENAME")"
@@ -263,6 +283,7 @@ runs:
           printf '  "image": %s,\n' "$(ci_release_json "$IMAGE")"
           printf '  "os": %s,\n' "$(ci_release_json "$os")"
           printf '  "install_test_packages": [%s],\n' "$preinstalled"
+          printf '  "install_test_repos": [%s],\n' "$repos_json"
           printf '  "install_test_apt_sources": [%s],\n' "$apt_sources_json"
           printf '  "smoke_command": %s,\n' "$(ci_release_json "$SMOKE_COMMAND")"
           printf '  "at": %s\n}\n' "$(ci_release_json "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
