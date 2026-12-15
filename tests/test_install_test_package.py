@@ -47,7 +47,13 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
     bin_dir.mkdir()
     stubs = {
         "dnf": 'echo "dnf $*" >> "$STUB_LOG"',
-        "rpm": 'printf "%s\\n" $STUB_RPM_FILES',
+        # STUB_FIELDS: what the package calls itself (name, version, release, arch); STUB_INSTALLED: in the image.
+        "rpm": (
+            'read -r n v r a <<<"$STUB_FIELDS"; case "$1 $2 $3" in '
+            '"-qp --qf %{NAME}") printf %s "$n" ;; "-qp --qf "*) printf %s "$n-$v-$r.$a.rpm" ;; '
+            '"-qlp "*) printf "%s\\n" $STUB_RPM_FILES ;; '
+            '"-q $n "*) [ "${STUB_INSTALLED:-}" = "$n" ] ;; *) exit 2 ;; esac'
+        ),
         # Keeps the sources each `update` read, for the tests of install-test-apt-sources.
         "apt-get": (
             'echo "apt-get $* (DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-})" >> "$STUB_LOG"; '
@@ -62,7 +68,16 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
             'printf "Package: bash-completion\\nVersion: 1\\n"; exit 0 ;; esac; '
             'printf "Package: %s\\nVersion: 1\\n" "$2"'
         ),
-        "dpkg-deb": '[ "$1" = --fsys-tarfile ] && [ "$2" = "./$FILENAME" ] && cat "$STUB_DEB_TAR"',
+        "dpkg-deb": (
+            '[ "$2" = "./$FILENAME" ] || exit 2; read -r n v a <<<"$STUB_FIELDS"; case "$1 ${3:-}" in '
+            '"--fsys-tarfile ") cat "$STUB_DEB_TAR" ;; "-f Package") echo "$n" ;; "-f Version") echo "$v" ;; '
+            '"-f Architecture") echo "$a" ;; *) exit 2 ;; esac'
+        ),
+        # As dpkg-query: the format once per architecture, each with a status of STUB_STATUS.
+        "dpkg-query": (
+            '[ "$3" = "${STUB_INSTALLED:-}" ] || exit 1; f="${2#-f=}"; '
+            'for s in ${STUB_STATUS:-installed}; do printf "${f/\\${db:Status-Status\\}/$s}"; done'
+        ),
     }
     for name, body in stubs.items():
         stub = bin_dir / name
@@ -85,6 +100,7 @@ def _setup(tmp_path: Path, *, listed: str = "", sums: str | None = None) -> dict
         "GITHUB_OUTPUT": str(tmp_path / "out"),
         "STUB_LOG": str(tmp_path / "dnf.log"),
         "STUB_RPM_FILES": f"{tmp_path}/opt {prefix} {prefix}/lib/cmake/pkg-config.cmake",
+        "STUB_FIELDS": "pkg 2.5.0~rc1 1 x86_64",
         "PACKAGE_DIR": str(package),
         "FILENAME": FILENAME,
         "PREFIX": str(prefix),
@@ -118,7 +134,7 @@ def _as_deb(env: dict[str, str], tmp_path: Path, *extra: str) -> dict[str, str]:
             tar.addfile(info)
         for f in files:
             tar.addfile(tarfile.TarInfo(f".{f}"), io.BytesIO(b""))
-    return {**env, "FILENAME": DEB_FILENAME, "STUB_DEB_TAR": str(tar_path), "STUB_RPM_FILES": ""}
+    return {**env, "FILENAME": DEB_FILENAME, "STUB_DEB_TAR": str(tar_path), "STUB_FIELDS": "pkg 2.5.0~rc1-1 amd64"}
 
 
 def _run(env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -216,6 +232,47 @@ def test_a_listed_file_that_is_not_installed_is_named(tmp_path: Path) -> None:
     result = _run(env, tmp_path)
     assert result.returncode == 0, result.stderr
     assert "share/doc/pkg/README is listed by the package but is not installed" in result.stderr
+
+
+@pytest.mark.parametrize("deb", [False, True], ids=["rpm", "deb"])
+def test_a_package_whose_fields_are_not_its_file_name_is_refused(tmp_path: Path, deb: bool) -> None:
+    """Nexus files a deb by its fields: a renamed one would be published as something else."""
+    env = _as_deb(_setup(tmp_path), tmp_path) if deb else _setup(tmp_path)
+    fields = "other 2.5.0~rc1-1 amd64" if deb else "pkg 2.5.0 1 x86_64"
+    result = _run({**env, "STUB_FIELDS": fields}, tmp_path)
+    assert result.returncode != 0 and "in its own fields" in result.stderr
+    assert not (tmp_path / "dnf.log").exists()
+
+
+@pytest.mark.parametrize("deb", [False, True], ids=["rpm", "deb"])
+def test_an_image_that_has_the_package_already_is_refused(tmp_path: Path, deb: bool) -> None:
+    """dnf and apt would leave it as it is and exit 0: the test would be of the installed one."""
+    env = _as_deb(_setup(tmp_path), tmp_path) if deb else _setup(tmp_path)
+    result = _run({**env, "STUB_INSTALLED": "pkg"}, tmp_path)
+    assert result.returncode != 0 and "pkg is installed already" in result.stderr
+    assert f"./{env['FILENAME']}" not in (tmp_path / "dnf.log").read_text()
+
+
+@pytest.mark.parametrize(
+    ("status", "refused"),
+    [
+        ("installed installed", True),
+        ("config-files installed", True),
+        ("config-files", False),
+        ("not-installed", False),
+    ],
+)
+def test_a_deb_installed_for_any_architecture_is_installed(tmp_path: Path, status: str, refused: bool) -> None:
+    env = {**_as_deb(_setup(tmp_path), tmp_path), "STUB_INSTALLED": "pkg", "STUB_STATUS": status}
+    result = _run(env, tmp_path)
+    assert ("pkg is installed already" in result.stderr) is refused
+    assert (result.returncode != 0) is refused, result.stderr
+
+
+@pytest.mark.parametrize("files", ["", "/nowhere/opt/x"], ids=["none-listed", "none-installed"])
+def test_a_package_without_an_installed_file_is_refused(tmp_path: Path, files: str) -> None:
+    result = _run({**_setup(tmp_path), "STUB_RPM_FILES": files}, tmp_path)
+    assert result.returncode != 0 and f"{FILENAME} installed no file" in result.stderr
 
 
 def test_only_rpms_and_debs(tmp_path: Path) -> None:

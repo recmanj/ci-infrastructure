@@ -148,6 +148,30 @@ runs:
           exit 1
         fi
 
+        # Nexus files a deb, and dnf and apt install, by the package's own fields: they must be the file name's.
+        if [ "$format" = rpm ]; then
+          package="$(rpm -qp --qf '%{NAME}' "./$FILENAME")"
+          named="$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "./$FILENAME")"
+        else
+          package="$(dpkg-deb -f "./$FILENAME" Package)"
+          version="$(dpkg-deb -f "./$FILENAME" Version)"
+          arch="$(dpkg-deb -f "./$FILENAME" Architecture)"
+          named="${package}_${version}_$arch.deb"
+        fi
+        if [ "$named" != "$FILENAME" ]; then
+          echo "::error::$FILENAME calls itself $named in its own fields" >&2
+          exit 1
+        fi
+        # dnf and apt leave an installed package of this version as it is, and the test would pass on that one.
+        not_installed() {
+          if [ "$format" = rpm ]; then
+            ! rpm -q "$package" >/dev/null 2>&1
+          else
+            # A line per architecture: the package may be installed for more than one.
+            ! { dpkg-query -W -f='${db:Status-Status}\n' "$package" 2>/dev/null || true; } | grep -x installed >/dev/null
+          fi || { echo "::error::$package is installed already: the install test needs an image without it" >&2; return 1; }
+        }
+
         # OS_RELEASE: for the tests.
         os_release="${OS_RELEASE:-/etc/os-release}"
         # The install-test-packages first, in a transaction of their own: one may add a repository
@@ -156,6 +180,7 @@ runs:
           if [ "${#preinstall[@]}" -gt 0 ]; then
             dnf -y install "${preinstall[@]}"
           fi
+          not_installed
           dnf -y install binutils "./$FILENAME"
         else
           export DEBIAN_FRONTEND=noninteractive
@@ -178,6 +203,7 @@ runs:
             apt-get -y install "${preinstall[@]}"
             apt-get update
           fi
+          not_installed
           apt-get -y install binutils "./$FILENAME"
         fi
 
@@ -193,6 +219,10 @@ runs:
           dpkg-deb --fsys-tarfile "./$FILENAME" | tar --quoting-style=literal -tf - | sed -e 's|^\./|/|' -e 's|/$||' > "$files"
         fi
         export CI_RELEASE_FILE_LIST="$files"
+        if [ "$(ci_release_files "$PREFIX" 2>/dev/null | tr -cd '\0' | wc -c)" -eq 0 ]; then
+          echo "::error::$FILENAME installed no file: there is nothing to check" >&2
+          failed=1
+        fi
         echo "--- files of the package are under $PREFIX"
         if [ "$format" = rpm ]; then
           ci_release_check_paths "$PREFIX" rpm < "$files" || failed=1
