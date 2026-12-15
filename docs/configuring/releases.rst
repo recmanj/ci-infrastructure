@@ -493,6 +493,7 @@ Re-runs and resume
    * - Re-run all, or a new run for the same tag and commit
      - the gate's probe finds it: build skipped, publish records it
      - the build job finds it under the prefix: build skipped, promote records it
+       (a production root only, see below)
    * - Same version, different commit
      - the gate refuses a moved tag; an upload of other bytes fails
      - the gate refuses a moved tag; the build job and promote refuse another release
@@ -502,6 +503,11 @@ Re-runs and resume
    * - More than 30 days later (artifacts expired)
      - a new rc
      - a new rc
+
+Under the default ``$SCRATCH`` root "Re-run all jobs" rebuilds an HPC module that is promoted
+already: the build runs as ``citester`` and promote as ``deployer``, and each has its own
+``$SCRATCH``, so the build job does not find it. Promote then refuses the new bytes. Use "Re-run
+failed jobs", or tag a new rc.
 
 Every upload sets ``overwrite: true``, so a re-run job can replace its own artifact; the
 artifact names carry the ``job_key`` (package, tag, leg, commit), so runs never share one.
