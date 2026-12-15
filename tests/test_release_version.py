@@ -31,6 +31,7 @@ from ci_infrastructure.release.version import (
         ("2.5.1-RC3", "", 3, "prerelease", "2.5.1~rc3", "2.5.1rc3", "2.5.1-rc3"),
         ("v5.0.0-rc12", "v", 3, "prerelease", "5.0.0~rc12", "5.0.0rc12", "5.0.0-rc12"),
         ("6.0.0.1", "", 4, "release", "6.0.0.1", "6.0.0.1", "6.0.0.1"),
+        ("2026.07.0.0-rc1", "", 4, "prerelease", "2026.07.0.0~rc1", "2026.07.0.0rc1", "2026.07.0.0-rc1"),
     ],
 )
 def test_tag_maps_to_channel_versions(
@@ -215,6 +216,12 @@ def test_classify_refuses_other_events() -> None:
         classify(
             event_name="workflow_run", ref="r", sha="c" * 40, repository="o/r", payload={}, project_version="1.0.0"
         )
+
+
+def test_a_four_part_version_may_be_a_date() -> None:
+    assert rehearsal_version("2025.02.0.0", parts=4).base == "2025.02.0.0"
+    with pytest.raises(ReleaseError, match="is not 3 dot-separated numbers"):
+        rehearsal_version("2025.02.0")
 
 
 def test_a_bundles_version_is_in_bundle_yml(tmp_path: Path) -> None:

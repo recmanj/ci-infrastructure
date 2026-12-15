@@ -36,6 +36,8 @@ MODE_NIGHTLY: Final[Mode] = "nightly"
 NIGHTLY_RE: Final = re.compile(r"nightly-[0-9]{8}")
 
 _NUM: Final = r"(?:0|[1-9][0-9]*)"
+#: A version's component by the number of them: four-part ones may be dates (ecmwf-toolbox's 2026.07.0.0).
+_COMPONENT: Final = {3: _NUM, 4: r"[0-9]+"}
 _CMAKE_PROJECT_VERSION_RE: Final = re.compile(r"project\s*\([^)]*?\bVERSION\s+([0-9]+(?:\.[0-9]+){1,3})", re.I | re.S)
 
 #: The rpm/deb Release field: the first build of a version. No rebuilds under one version (immutable).
@@ -47,7 +49,7 @@ def tag_pattern(prefix: str = "", parts: int = 3) -> re.Pattern[str]:
         raise ReleaseError(f"tag prefix must be '' or 'v', got {prefix!r}")
     if parts not in (3, 4):
         raise ReleaseError(f"version parts must be 3 or 4, got {parts!r}")
-    base = r"\.".join([_NUM] * parts)
+    base = r"\.".join([_COMPONENT[parts]] * parts)
     return re.compile(rf"^{re.escape(prefix)}(?P<base>{base})(?:-rc(?P<rc>{_NUM}))?$", re.I)
 
 
@@ -136,7 +138,7 @@ def check_tag_matches_version(version: ReleaseVersion, project_version: str) -> 
 
 
 def rehearsal_version(project_version: str, *, parts: int = 3) -> ReleaseVersion:
-    if not re.fullmatch(r"\.".join([_NUM] * parts), project_version):
+    if not re.fullmatch(r"\.".join([_COMPONENT[parts]] * parts), project_version):
         raise ReleaseError(f"project version {project_version!r} is not {parts} dot-separated numbers")
     return ReleaseVersion(base=project_version)
 
