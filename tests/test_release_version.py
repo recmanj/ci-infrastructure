@@ -215,3 +215,18 @@ def test_classify_refuses_other_events() -> None:
         classify(
             event_name="workflow_run", ref="r", sha="c" * 40, repository="o/r", payload={}, project_version="1.0.0"
         )
+
+
+def test_a_bundles_version_is_in_bundle_yml(tmp_path: Path) -> None:
+    (tmp_path / "bundle.yml").write_text("name: x\nversion: 2026.10.1.0\nprojects: []\n")
+    assert read_project_version(tmp_path) == "2026.10.1.0"
+    (tmp_path / "VERSION").write_text("1.2.3\n")
+    assert read_project_version(tmp_path) == "1.2.3"
+
+
+@pytest.mark.parametrize("text", ["name: x\n", "version: 2.5\n", "[]\n", ""])
+def test_a_bundle_without_a_version_is_refused(tmp_path: Path, text: str) -> None:
+    """YAML reads 2.5 as a number, and 2.50 as the same one."""
+    (tmp_path / "bundle.yml").write_text(text)
+    with pytest.raises(ReleaseError, match="bundle.yml has version"):
+        read_project_version(tmp_path)

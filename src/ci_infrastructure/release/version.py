@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
+import yaml
+
 from . import ReleaseError
 
 Mode = Literal["release", "prerelease", "rehearsal"]
@@ -92,7 +94,7 @@ def parse_tag(tag: str, *, prefix: str = "", parts: int = 3) -> ReleaseVersion:
 
 
 def read_project_version(repo_root: Path) -> str:
-    """The ``VERSION`` file, stripped; without one, ``project(... VERSION x.y.z)`` in CMakeLists.txt."""
+    """``VERSION``, stripped; else ``project(... VERSION x.y.z)`` in CMakeLists.txt; else bundle.yml's version."""
     version_file = repo_root / "VERSION"
     if version_file.is_file():
         version = version_file.read_text().strip()
@@ -102,7 +104,14 @@ def read_project_version(repo_root: Path) -> str:
     cmakelists = repo_root / "CMakeLists.txt"
     if cmakelists.is_file() and (m := _CMAKE_PROJECT_VERSION_RE.search(cmakelists.read_text())):
         return m.group(1)
-    raise ReleaseError(f"no VERSION file in {repo_root}, and CMakeLists.txt declares no project VERSION")
+    bundle = repo_root / "bundle.yml"
+    if bundle.is_file():
+        data = yaml.safe_load(bundle.read_text())
+        bundle_version = data.get("version") if isinstance(data, dict) else None
+        if not isinstance(bundle_version, str):
+            raise ReleaseError(f"{bundle} has version {bundle_version!r}; it is a string such as 2026.10.1.0")
+        return bundle_version
+    raise ReleaseError(f"no VERSION file or bundle.yml in {repo_root}, and CMakeLists.txt declares no project VERSION")
 
 
 def check_tag_matches_version(version: ReleaseVersion, project_version: str) -> None:
