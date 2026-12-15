@@ -144,6 +144,7 @@ def release_json(ctx: Mapping[str, Any], *, prefix: str, sha256: str, run: Mappi
         "filename": ctx.get("filename"),
         "prefix": prefix,
         "prefix_spec": ctx.get("prefix"),
+        "bundle_id": ctx.get("bundle_id"),
         "promoted_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "run": dict(run),
     }
@@ -210,6 +211,7 @@ def promote(
             check_no_production_alias(conn, prefix)
         if nightly:
             check_nightly_is_kept(conn, ctx, prefix)
+        check_one_bundle(conn, ctx, prefix)
         existing = release_tree.read_release_json(conn, prefix)
         if existing is not None:
             return _settle(existing, ctx, build, prefix)
@@ -240,18 +242,48 @@ def nightly_package_dir(ctx: Mapping[str, Any], prefix: str) -> str:
 def nightlies(conn: Any, ctx: Mapping[str, Any], prefix: str) -> tuple[str, list[str]]:
     """The package's nightly directory and the nightlies in it, newest first: directories, never links.
 
-    Refused when the directory is reached through a link: promote installs and removes there.
+    Refused when a link leads to the prefix or to anything above it, $SCRATCH aside: promote installs and
+    removes there.
     """
     directory = nightly_package_dir(ctx, prefix)
     scratch = resolve_remote_path(conn, NIGHTLY_HPC_ROOT.split("/", 1)[0])
-    real = canonical_remote_path(conn, directory)
-    if real != canonical_remote_path(conn, scratch) + directory.removeprefix(scratch):
-        raise CIError(f"the nightly directory {directory} is {real}, through a link: nothing is installed or removed")
+    real = canonical_remote_path(conn, prefix)
+    if real != canonical_remote_path(conn, scratch) + prefix.removeprefix(scratch):
+        raise CIError(f"the nightly's prefix {prefix} is {real}, through a link: nothing is installed or removed")
     script = (
-        f"cd {shlex.quote(directory)} 2>/dev/null || exit 0; find . -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'"
+        f"cd {shlex.quote(directory)} 2>/dev/null || exit 0; find . -mindepth 1 -maxdepth 1 -type d -printf '%f\\0'"
     )
-    names = _run(conn, script, f"Listing the nightlies in {directory}").splitlines()
+    names = _run(conn, script, f"Listing the nightlies in {directory}").split("\0")
     return directory, sorted((n for n in names if NIGHTLY_RE.fullmatch(n)), reverse=True)
+
+
+def check_one_bundle(conn: Any, ctx: Mapping[str, Any], prefix: str) -> None:
+    """Refuse a leg of a bundle beside legs of the same version built from other commits of its projects.
+
+    A gate that ran again resolves branches again: legs it adds to what its first run installed would make
+    one version of two states of the sources.
+    """
+    ours = ctx.get("bundle_id")
+    if not ours:
+        return
+    version = f"/{ctx['module']['name']}/{ctx['pkg_version']}"
+    head, found, tail = prefix.rpartition(version)
+    if not found or (tail and not tail.startswith("/")):
+        raise CIError(f"{prefix} is not under {version.removeprefix('/')}")
+    depth = tail.count("/") + 1
+    skip = f"-name '.*{INCOMING}*' -prune"
+    find = f"find . -maxdepth {depth} {skip} -o -name {release_tree.RELEASE_JSON} -type f -print0"
+    show = "while IFS= read -r -d '' f; do cat \"$f\"; done"
+    script = f"cd {shlex.quote(head + version)} 2>/dev/null || exit 0; {find} | {show}"
+    text, decoder = _run(conn, script, f"Reading the legs of {head + version}").strip(), json.JSONDecoder()
+    while text:
+        leg, end = decoder.raw_decode(text)
+        if leg.get("bundle_id") != ours:
+            raise CIError(
+                f"{head + version} has leg {leg.get('leg_id')} from other commits of the bundle's projects "
+                f'({leg.get("bundle_id")}, ours {ours}): use "Re-run failed jobs", or release a new version'
+            )
+        text = text[end:].lstrip()
 
 
 def check_nightly_is_kept(conn: Any, ctx: Mapping[str, Any], prefix: str, keep: int = NIGHTLIES_KEPT) -> None:

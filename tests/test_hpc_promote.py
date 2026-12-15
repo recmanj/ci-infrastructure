@@ -512,6 +512,56 @@ def test_a_nightly_directory_reached_through_a_link_is_not_touched(
     assert sorted(str(p) for p in target.rglob("*")) == before
 
 
+@pytest.mark.parametrize("at", ["", "GNU", "GNU/8.5"])
+def test_a_link_below_the_package_is_not_followed_either(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    """The night linked to an older one: installed there, then removed with it, and called promoted."""
+    nights = _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    for day in range(1, 9):
+        (nights / f"nightly-202612{day:02}" / "GNU").mkdir(parents=True)
+    link = nights / "nightly-20261215" / at
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(nights / "nightly-20261201", target_is_directory=True)
+    with pytest.raises(CIError, match="through a link: nothing is installed or removed"):
+        _promote(setup)
+    assert len([p for p in nights.iterdir() if p.is_dir() and not p.is_symlink()]) == (8 if at == "" else 9)
+
+
+def test_a_name_with_a_newline_is_no_nightly(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nights = _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+    for day in range(9, 15):
+        (nights / f"nightly-202612{day:02}").mkdir(parents=True)
+    (nights / "notes\nnightly-20261220").mkdir()
+    _promote(setup)
+    assert (nights / "nightly-20261209").is_dir() and len(list(nights.iterdir())) == 8
+
+
+def test_one_version_holds_one_state_of_a_bundle(
+    setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate ran again after a branch moved: the leg that had failed is not added to the first run's."""
+    nights = _nightly(setup, tmp_path, monkeypatch, "nightly-20261215")
+
+    def leg(compiler: str, bundle_id: str) -> dict[str, Any]:
+        head = setup["ctx"]["prefix"].rsplit("/", 1)[0]
+        ctx = {**setup["ctx"], "leg_id": f"hpc-{compiler}", "job_key": f"k-{compiler}-{bundle_id}"}
+        ctx |= {"prefix": f"{head}/{compiler}", "bundle_id": bundle_id}
+        setup["ctx"] = setup["leg"]["_release"] = ctx
+        shutil.rmtree(setup["build"])
+        build_dir(setup["build"], ctx)
+        return _promote(setup)
+
+    assert leg("8.5", "aaaaaaaa")["action"] == "promoted"
+    with pytest.raises(CIError, match=r"has leg hpc-8.5 from other commits .*\(aaaaaaaa, ours bbbbbbbb\)"):
+        leg("15.2", "bbbbbbbb")
+    assert not (nights / "nightly-20261215" / "GNU" / "15.2").exists()
+    assert leg("15.2", "aaaaaaaa")["action"] == "promoted"
+    assert leg("15.2", "aaaaaaaa")["action"] == "already-present"
+
+
 def test_scratch_itself_may_be_a_link(setup: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "real").mkdir()
     (tmp_path / "scratch").symlink_to(tmp_path / "real", target_is_directory=True)

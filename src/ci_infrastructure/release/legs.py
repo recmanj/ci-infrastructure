@@ -429,6 +429,8 @@ def release_context(
         "head_sha": event.head_sha,
         "state": state,
         "exclude": list(exclude),
+        # Of the commits of a bundle's projects; promote keeps one version to one.
+        "bundle_id": bundle_id,
     }
     if meta.bundle and channel != CHANNEL_HPC_MODULE:
         raise ReleaseError(f"[matrix.{kind}] a bundle is released as HPC modules only, not on the {channel} channel")
