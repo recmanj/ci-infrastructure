@@ -68,7 +68,7 @@ def test_a_prerelease_is_synced_not_tagged_and_nothing_runs(tmp_path: Path, caps
     assert cmds == [
         "module load modulemgr",
         "modulemgr -v -f sync pkg",
-        "/home/deploy/software-sync/bin/software-sync -s local -t aa,ab,ad -p pkg",
+        "/home/deployer/software-sync/bin/software-sync -s local -t aa,ab,ad -p pkg",
         "modulemgr -v -f -m aa,ab,ad sync pkg",
     ]
     out = capsys.readouterr().out
@@ -140,7 +140,7 @@ def test_each_site_is_handled_over_its_own_connection(tmp_path: Path) -> None:
     )
     assert connected == ["ac-batch"]
     assert [c for c in cmds if "software-sync" in c] == [
-        "/home/deploy/software-sync/bin/software-sync -s local -t aa,ab,ad -p pkg"
+        "/home/deployer/software-sync/bin/software-sync -s local -t aa,ab,ad -p pkg"
     ]
 
 

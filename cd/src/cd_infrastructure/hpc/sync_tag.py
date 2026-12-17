@@ -50,7 +50,7 @@ from .sites import FORBIDDEN_CLUSTERS, Plan, plans_for
 #: Rendered into the commands: never anything a shell reads specially.
 NAME_RE: Final = re.compile(r"^[A-Za-z0-9._+/-]+$")
 TAG_RE: Final = re.compile(r"^[A-Za-z0-9._-]+$")
-SOFTWARE_SYNC: Final = "/home/deploy/software-sync/bin/software-sync"
+SOFTWARE_SYNC: Final = "/home/deployer/software-sync/bin/software-sync"
 LOCK_NAME: Final = "modulemgr"
 #: An Atos node: ``<cluster><n>-<n>[.domain]``, e.g. ``ac6-115.bullx``.
 HOST_RE: Final = re.compile(r"^([a-z]{2})[0-9]+-[0-9]+(?:\.|$)")
