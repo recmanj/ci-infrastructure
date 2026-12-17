@@ -20,6 +20,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 from release_fixtures import (
+    CONDA_LEG,
     DEB_INCLUDE,
     DEB_LEG,
     DEB_RELEASE_EXTRA,
@@ -234,7 +235,9 @@ def test_the_samples_package_kind_releases_rpm_and_deb_legs_together(tmp_path: P
     for job in ("build-package", "itest-package", "publish-nexus"):
         assert jobs[job]["strategy"]["matrix"] == "${{ fromJSON(needs.gate.outputs.json)['release-packages'] }}"
     deb = DEB_INCLUDE.format(kind="release-packages").replace('"ubuntu-24.04"', '"debian-12"')
-    manifest = write_release_repo(tmp_path, leg=RPM_LEG + deb + TARBALL_LEG + HPC_LEG, release_extra=DEB_RELEASE_EXTRA)
+    manifest = write_release_repo(
+        tmp_path, leg=RPM_LEG + deb + TARBALL_LEG + CONDA_LEG + HPC_LEG, release_extra=DEB_RELEASE_EXTRA
+    )
     manifest.write_text(manifest.read_text().replace("release-rpm", "release-packages"))
     result = _gate(tmp_path, kinds=gate_step["with"]["kinds"].split(","))
     ctxs = [leg["_release"] for leg in result.legs["release-packages"]]
@@ -242,6 +245,8 @@ def test_the_samples_package_kind_releases_rpm_and_deb_legs_together(tmp_path: P
     assert {c["nexus_target"] for c in ctxs} <= targets
     [tarball] = result.legs["release-tarball"]
     assert (tarball["_release"]["filename"], tarball["_release"]["state"]) == ("pkg-2.5.0-Source.tar.gz", "build")
+    [conda] = result.legs["release-conda"]
+    assert (conda["_release"]["pkg_version"], conda["_release"]["state"]) == ("2.5.0rc1", "build")
 
 
 def test_hpc_legs_install_under_the_hpc_root_and_are_not_probed(tmp_path: Path) -> None:

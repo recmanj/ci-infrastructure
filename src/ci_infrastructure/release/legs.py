@@ -4,9 +4,10 @@
 
 """Release legs: the manifest's `[matrix.release-*]` legs, validated, each with its ``_release`` context.
 
-Four channels: ``rpm`` and ``deb`` (built on a runner, published to Nexus), ``hpc-module`` (built on
-Atos, installed under ``<hpc root>/<package>/<version>/...``, by default a dry-run root in ``$SCRATCH``)
-and ``tarball`` (the source tarball, built from on a runner, kept as an artifact of the run).
+Five channels: ``rpm`` and ``deb`` (built on a runner, published to Nexus), ``hpc-module`` (built on
+Atos, installed under ``<hpc root>/<package>/<version>/...``, by default a dry-run root in ``$SCRATCH``),
+``conda`` (the repo's conda recipe, built on a runner, published to the Nexus conda channel) and
+``tarball`` (the source tarball, built from on a runner, kept as an artifact of the run).
 
 ``_release`` is everything the release overlay templates read as ``release``; it is rendered
 here, once, so the job script needs nothing but bash (and ``ci-infrastructure-render --release``
@@ -44,15 +45,24 @@ CHANNEL_RPM: Final = "rpm"
 CHANNEL_DEB: Final = "deb"
 CHANNEL_HPC_MODULE: Final = "hpc-module"
 CHANNEL_TARBALL: Final = "tarball"
+CHANNEL_CONDA: Final = "conda"
 #: The channels that build a system package with CPack and publish it to Nexus.
 PACKAGE_GENERATORS: Final[Mapping[str, Generator]] = {CHANNEL_RPM: "RPM", CHANNEL_DEB: "DEB"}
 #: Channels milestone 1 builds; each maps to its CPack generator ("" = none: an install tree).
-CHANNELS: Final[Mapping[str, str]] = {**PACKAGE_GENERATORS, CHANNEL_TARBALL: "TGZ", CHANNEL_HPC_MODULE: ""}
+CHANNELS: Final[Mapping[str, str]] = {
+    **PACKAGE_GENERATORS,
+    CHANNEL_TARBALL: "TGZ",
+    CHANNEL_CONDA: "",
+    CHANNEL_HPC_MODULE: "",
+}
+#: Channels with jobs of their own: no leg of another channel shares their kind.
+_OWN_KIND: Final = frozenset({CHANNEL_TARBALL, CHANNEL_CONDA})
 #: The lane each channel builds in.
 CHANNEL_EXECUTION: Final[Mapping[str, Execution]] = {
     CHANNEL_RPM: EXECUTION_RUNNER,
     CHANNEL_DEB: EXECUTION_RUNNER,
     CHANNEL_TARBALL: EXECUTION_RUNNER,
+    CHANNEL_CONDA: EXECUTION_RUNNER,
     CHANNEL_HPC_MODULE: EXECUTION_HPC_ATOS,
 }
 #: Per package channel, the other format's names for an arch and what this one calls it.
@@ -89,6 +99,32 @@ _NOT_A_TARBALLS: Final = (
     "install-test-repos",
     "nexus-target",
 )
+#: What a conda leg may set besides the fields of every leg: the recipe says the rest.
+_CONDA_FIELDS: Final = frozenset(
+    {
+        "channel",
+        "channels",
+        "conda-dir",
+        "container",
+        "container-credentials",
+        "install-test-command",
+        "install-test-image",
+        "package-name",
+        "platform",
+        "python-version",
+        "runs-on",
+        "variant-configs",
+    }
+)
+#: The conda subdirs a leg may build for; macOS has no container to build in yet.
+_CONDA_PLATFORMS: Final = frozenset({"linux-64", "linux-aarch64"})
+#: Where a recipe is, and the files of variants beside it: plain names, as the job splits them at spaces.
+_CONDA_DIR_RE: Final = re.compile(r"^(?:\.?[A-Za-z0-9_][A-Za-z0-9._-]*)(?:/\.?[A-Za-z0-9_][A-Za-z0-9._-]*)*$")
+_VARIANT_CONFIG_RE: Final = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$")
+_CONDA_NAME_RE: Final = re.compile(r"^[a-z0-9_][a-z0-9_.-]*$")
+DEFAULT_CONDA_DIR: Final = ".cd/conda"
+#: What a leg may add to conda-forge, which comes first: the channel publish-conda fills (ecbuild is only there).
+_CONDA_CHANNELS: Final = frozenset({"https://nexus-test.ecmwf.int/repository/conda-ecmwf-public"})
 #: Where a tarball's build is installed, into a staging tree: CMake's own default.
 _TARBALL_PREFIX: Final = "/usr/local"
 #: Debian policy's package name; CPack would lower-case anything else, so the file would not match.
@@ -222,21 +258,7 @@ def _describe(leg: Mapping[str, Any]) -> str:
     return "(" + ", ".join(f"{k}={leg[k]}" for k in ("platform", "channel") if k in leg) + ")"
 
 
-def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_production: bool = False) -> None:
-    """The fields a release leg must set; what CI legs may leave to defaults, a release may not."""
-    channel = _require_str(kind, leg, "channel")
-    if channel not in CHANNELS:
-        raise ReleaseError(f"[matrix.{kind}] channel {channel!r}: this release lane builds {sorted(CHANNELS)} only")
-    lane = CHANNEL_EXECUTION[channel]
-    if execution != lane:
-        raise ReleaseError(f"[matrix.{kind}] execution {execution!r}: the {channel} channel builds on {lane!r}")
-    spec = _require_str(kind, leg, "job-script")
-    if not spec.endswith(".j2"):
-        raise ReleaseError(f"[matrix.{kind}] job-script {spec!r} must be a .j2 recipe extending cmake-all-lanes")
-    # Options name the CMake preset, as in the base template; a release names it explicitly.
-    _require_str(kind, leg, "options")
-    if leg.get("tests", True) is False:
-        raise ReleaseError(f"[matrix.{kind}] a release leg runs its tests: drop tests = false")
+def _check_containers(kind: str, leg: Mapping[str, Any]) -> None:
     if not _require_str(kind, leg, "container").startswith(TRUSTED_REGISTRY):
         raise ReleaseError(f"[matrix.{kind}] container {leg['container']!r} is not from {TRUSTED_REGISTRY}")
     if leg["container"].startswith(DEPLOYER_IMAGES):
@@ -247,6 +269,50 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
             f"[matrix.{kind}] install-test-image {leg['install-test-image']!r}: an install test never runs "
             "as the deployer"
         )
+
+
+def _validate_conda(kind: str, leg: Mapping[str, Any]) -> None:
+    if unknown := sorted(set(leg) - _CONDA_FIELDS):
+        raise ReleaseError(f"[matrix.{kind}] {unknown}: a conda leg takes only {sorted(_CONDA_FIELDS)}")
+    _check_containers(kind, leg)
+    if not _require_str(kind, leg, "install-test-image").startswith(TRUSTED_REGISTRY):
+        raise ReleaseError(
+            f"[matrix.{kind}] install-test-image {leg['install-test-image']!r} is not from {TRUSTED_REGISTRY}"
+        )
+    _require_str(kind, leg, "install-test-command")
+    if (platform := _require_str(kind, leg, "platform")) not in _CONDA_PLATFORMS:
+        raise ReleaseError(f"[matrix.{kind}] platform {platform!r}: a conda leg builds {sorted(_CONDA_PLATFORMS)} only")
+    if not isinstance(where := leg.get("conda-dir", DEFAULT_CONDA_DIR), str) or not _CONDA_DIR_RE.fullmatch(where):
+        raise ReleaseError(f"[matrix.{kind}] conda-dir {where!r}: the recipe's directory, relative to the repo's root")
+    channels = leg.get("channels", [])
+    if not isinstance(channels, list) or not set(map(str, channels)) <= _CONDA_CHANNELS:
+        raise ReleaseError(f"[matrix.{kind}] channels {channels!r}: besides conda-forge only {sorted(_CONDA_CHANNELS)}")
+    configs = leg.get("variant-configs", [])
+    if not isinstance(configs, list) or not all(
+        isinstance(c, str) and _VARIANT_CONFIG_RE.fullmatch(c) for c in configs
+    ):
+        raise ReleaseError(f"[matrix.{kind}] variant-configs {configs!r}: a list of .yaml file names in conda-dir")
+
+
+def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_production: bool = False) -> None:
+    """The fields a release leg must set; what CI legs may leave to defaults, a release may not."""
+    channel = _require_str(kind, leg, "channel")
+    if channel not in CHANNELS:
+        raise ReleaseError(f"[matrix.{kind}] channel {channel!r}: this release lane builds {sorted(CHANNELS)} only")
+    lane = CHANNEL_EXECUTION[channel]
+    if execution != lane:
+        raise ReleaseError(f"[matrix.{kind}] execution {execution!r}: the {channel} channel builds on {lane!r}")
+    if channel == CHANNEL_CONDA:
+        _validate_conda(kind, leg)
+        return
+    spec = _require_str(kind, leg, "job-script")
+    if not spec.endswith(".j2"):
+        raise ReleaseError(f"[matrix.{kind}] job-script {spec!r} must be a .j2 recipe extending cmake-all-lanes")
+    # Options name the CMake preset, as in the base template; a release names it explicitly.
+    _require_str(kind, leg, "options")
+    if leg.get("tests", True) is False:
+        raise ReleaseError(f"[matrix.{kind}] a release leg runs its tests: drop tests = false")
+    _check_containers(kind, leg)
     _require_str(kind, leg, "build-type")
     _require_token(kind, leg, "platform")
     if "package-name" in leg and (
@@ -389,6 +455,7 @@ def leg_id(kind: str, leg: Mapping[str, Any], compiler_inputs: Sequence[str]) ->
         str(leg.get("package-name", "")),
         str(leg.get("platform", "")),
         *(str(leg.get(f, "")) for f in compiler_inputs),
+        *([f"py{leg['python-version']}"] if leg.get("channel") == CHANNEL_CONDA and "python-version" in leg else []),
     ]
     return sanitise_id("-".join(p for p in parts if p))
 
@@ -436,8 +503,8 @@ def release_context(
     lid = leg_id(kind, leg, compiler_inputs)
     # One repo may ship several packages (a server and a UI): a package leg may name its own.
     name = str(leg.get("package-name", rm.package_name))
-    # A tarball is sources: what is left out of it is the project's own CPACK_SOURCE_IGNORE_FILES.
-    exclude = () if channel == CHANNEL_TARBALL else _leg_exclude(kind, leg, meta.exclude)
+    # What a tarball or a conda package leaves out is CPACK_SOURCE_IGNORE_FILES' or the recipe's to say.
+    exclude = () if channel in _OWN_KIND else _leg_exclude(kind, leg, meta.exclude)
     run_name = version.nightly or (version.tag_suffix if version.tag else "rehearsal")
     ctx: dict[str, Any] = {
         "mode": version.mode,
@@ -495,6 +562,24 @@ def release_context(
             # ecbuild sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library linked from a loaded
             # module (Qt, a shared Boost, Python) lands in the RUNPATH; the site's modules live here.
             "runpath_roots": [site.production_root] if site.production_root else [],
+        }
+    elif channel == CHANNEL_CONDA:
+        prefix = ""
+        if not _CONDA_NAME_RE.fullmatch(name):
+            raise ReleaseError(
+                f"[matrix.{kind}] a conda package's name must match {_CONDA_NAME_RE.pattern}, got {name!r}"
+            )
+        ctx |= {
+            # As the recipes spell the tag: 2.5.0rc1, which conda sorts before 2.5.0.
+            "pkg_version": version.pypi_version,
+            "pkg_release": "",
+            "prefix": prefix,
+            # conda-build names the build, by a hash; the install test's receipt has the whole name.
+            "filename": f"{name}-{version.pypi_version}-*",
+            "nexus_target": "",
+            "channels": ["conda-forge", *leg.get("channels", [])],
+            "conda_dir": leg.get("conda-dir", DEFAULT_CONDA_DIR),
+            "variant_configs": list(leg.get("variant-configs", [])),
         }
     elif channel == CHANNEL_TARBALL:
         prefix = _TARBALL_PREFIX
@@ -612,6 +697,9 @@ def expand(
             if ctx["channel"] == CHANNEL_HPC_MODULE:
                 artifact = (f"hpc:{leg['site']}", ctx["prefix"])
                 where = f"the HPC prefix {ctx['prefix']} on {leg['site']}"
+            elif ctx["channel"] == CHANNEL_CONDA:
+                # The manifest has refused two legs of one platform and python-version.
+                artifact, where = ("conda", ctx["leg_id"]), ctx["filename"]
             elif ctx["channel"] == CHANNEL_TARBALL:
                 artifact = ("tarball", ctx["filename"])
                 where = ctx["filename"]
@@ -622,8 +710,8 @@ def expand(
                 raise ReleaseError(f"[matrix.{kind}] legs {other!r} and {ctx['leg_id']!r} both make {where}")
             artifacts[artifact] = ctx["leg_id"]
             legs.append({**leg, "_release": ctx})
-        # Their jobs differ: a tarball has no install-test and no publish job.
-        if len({leg["_release"]["channel"] == CHANNEL_TARBALL for leg in legs}) > 1:
-            raise ReleaseError(f"[matrix.{kind}] a tarball leg needs a kind of its own, e.g. [matrix.release-tarball]")
+        channels = {leg["_release"]["channel"] for leg in legs}
+        if len(channels) > 1 and (own := sorted(channels & _OWN_KIND)):
+            raise ReleaseError(f"[matrix.{kind}] a {own[0]} leg needs a kind of its own: [matrix.release-{own[0]}]")
         out[kind] = legs
     return out

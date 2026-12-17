@@ -275,7 +275,10 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "publish job misses a build job",
-        _set("jobs.publish-nexus.needs", ["ci-approval", "gate", "build-package", "build-tarball", "build-hpc"]),
+        _set(
+            "jobs.publish-nexus.needs",
+            ["ci-approval", "gate", "build-package", "build-tarball", "build-conda", "itest-conda", "build-hpc"],
+        ),
         "I7: publish job 'publish-nexus' must need every build and test job; missing ['itest-package']",
     ),
     (
@@ -336,7 +339,10 @@ _VIOLATIONS: list[tuple[str, Callable[[Doc], None], str]] = [
     ),
     (
         "promote before the HPC build",
-        _set("jobs.promote-hpc.needs", ["ci-approval", "gate", "build-package", "itest-package", "build-tarball"]),
+        _set(
+            "jobs.promote-hpc.needs",
+            ["ci-approval", "gate", "build-package", "itest-package", "build-tarball", "build-conda", "itest-conda"],
+        ),
         "I7: publish job 'promote-hpc' must need every build and test job; missing ['build-hpc']",
     ),
     (

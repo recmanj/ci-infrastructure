@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Install-test a conda release package (CD v3, experimental)
+description: >
+  In a clean container that has conda: verify SHA256SUMS, put the package into a channel of its own, install
+  exactly that build into a new environment, with its dependencies from the
+  leg's channels, and run the leg's smoke
+  command there. Writes itest-<leg-id>.json with the sha256 it tested; publish-conda publishes only those
+  bytes. Bash only, no secrets. See docs/configuring/releases.rst.
+
+inputs:
+  release:
+    description: 'The leg''s _release as JSON (toJSON(matrix._release)).'
+    required: true
+  package-dir:
+    description: 'build-conda''s output-dir.'
+    required: true
+  smoke-command:
+    description: 'The leg''s install-test-command, run with bash -euo pipefail in the environment.'
+    required: true
+  output-dir:
+    description: 'Where to write itest-<leg-id>.json.'
+    required: true
+  conda-index-version:
+    description: 'The conda-index that makes the channel, from conda-forge.'
+    required: false
+    default: '0.13.0'
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        NAME: ${{ fromJSON(inputs.release).package_name }}
+        VERSION: ${{ fromJSON(inputs.release).pkg_version }}
+        SHA: ${{ fromJSON(inputs.release).sha }}
+        JOB_KEY: ${{ fromJSON(inputs.release).job_key }}
+        LEG_ID: ${{ fromJSON(inputs.release).leg_id }}
+        CHANNELS: ${{ join(fromJSON(inputs.release).channels, ' ') }}
+        PACKAGE_DIR: ${{ inputs.package-dir }}
+        SMOKE_COMMAND: ${{ inputs.smoke-command }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        CONDA_INDEX_VERSION: ${{ inputs.conda-index-version }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/install-test-conda"
+        rm -rf "$work"
+        mkdir -p "$work/channel/noarch" "$OUTPUT_DIR"
+        ( cd "$PACKAGE_DIR" && sha256sum -c SHA256SUMS )
+        if [ "$(wc -l < "$PACKAGE_DIR/SHA256SUMS")" -ne 1 ]; then
+          echo "::error::SHA256SUMS lists more than one package" >&2
+          exit 1
+        fi
+        read -r digest path < "$PACKAGE_DIR/SHA256SUMS"
+        filename="$(basename "$path")"
+        stem="${filename%.conda}"
+        stem="${stem%.tar.bz2}"
+        if [ "${stem%-*}" != "$NAME-$VERSION" ]; then
+          echo "::error::$filename is not a build of $NAME $VERSION" >&2
+          exit 1
+        fi
+        # What was built for this job, and not for another leg or commit.
+        for field in "\"sha\": \"$SHA\"" "\"job_key\": \"$JOB_KEY\""; do
+          if ! grep -F "$field" "$PACKAGE_DIR/build-meta.json" >/dev/null; then
+            echo "::error::build-meta.json beside $filename does not have $field" >&2
+            exit 1
+          fi
+        done
+        mkdir -p "$work/channel/$(dirname "$path")"
+        cp "$PACKAGE_DIR/$path" "$work/channel/$path"
+        conda create -q -y -p "$work/tools" --override-channels -c conda-forge "conda-index=$CONDA_INDEX_VERSION"
+        "$work/tools/bin/python" -m conda_index "$work/channel"
+
+        args=(--override-channels -c "file://$work/channel")
+        read -r -a channels <<<"$CHANNELS"
+        for channel in "${channels[@]}"; do
+          args+=(-c "$channel")
+        done
+        conda create -y -p "$work/env" "${args[@]}" "$NAME=$VERSION=${stem##*-}"
+        # The other channels have packages of the same names.
+        if ! grep -F "file://$work/channel/$path" "$work/env/conda-meta/$stem.json" >/dev/null; then
+          echo "::error::conda installed another $NAME than $filename" >&2
+          exit 1
+        fi
+        # From a file: conda run takes no argument with a line break.
+        printf '%s\n' "$SMOKE_COMMAND" > "$work/smoke.sh"
+        echo "--- smoke command: $SMOKE_COMMAND"
+        conda run --no-capture-output -p "$work/env" bash -euo pipefail "$work/smoke.sh"
+        {
+          printf '{\n  "leg_id": "%s",\n  "filename": "%s",\n' "$LEG_ID" "$filename"
+          printf '  "sha256": "%s",\n  "sha": "%s",\n  "job_key": "%s",\n' "$digest" "$SHA" "$JOB_KEY"
+          printf '  "result": "passed",\n  "at": "%s"\n}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        } > "$OUTPUT_DIR/itest-$LEG_ID.json"
+        cat "$OUTPUT_DIR/itest-$LEG_ID.json"

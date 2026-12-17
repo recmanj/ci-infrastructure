@@ -7,7 +7,8 @@
 Experimental; see docs/configuring/releases.rst. The release gate runs the same check on the
 workflow file of the commit it releases, so the rules hold in CI, not only in pre-commit.
 
-A publish job is one that runs a publish action (upload-nexus, hpc-promote, hpc-sync-tag); only
+A publish job is one that runs a publish action (upload-nexus, publish-conda, hpc-promote,
+hpc-sync-tag); only
 it holds a publish credential. It needs no GitHub environment.
 
 - I1: runs on tag pushes, pushes of `cd-rehearsal/` branches (rehearsals), `pull_request: [labeled]`,
@@ -82,6 +83,7 @@ PUBLISH_JOB_ACTIONS: Final = (
     UPLOAD_ARTIFACT,
     DOWNLOAD_ARTIFACT,
     "ecmwf/ci-infrastructure/actions/upload-nexus",
+    "ecmwf/ci-infrastructure/actions/publish-conda",
     "ecmwf/ci-infrastructure/actions/hpc-promote",
     "ecmwf/ci-infrastructure/actions/hpc-sync-tag",
 )

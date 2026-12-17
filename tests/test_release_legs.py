@@ -12,7 +12,16 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from release_fixtures import DEB_INCLUDE, DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RPM_LEG, TARBALL_LEG, write_release_repo
+from release_fixtures import (
+    CONDA_LEG,
+    DEB_INCLUDE,
+    DEB_LEG,
+    DEB_RELEASE_EXTRA,
+    HPC_LEG,
+    RPM_LEG,
+    TARBALL_LEG,
+    write_release_repo,
+)
 
 from ci_infrastructure import ci_yml
 from ci_infrastructure.hpc.sites import production_roots
@@ -78,7 +87,7 @@ def test_a_release_package_name_that_reads_as_an_option_is_refused(tmp_path: Pat
     [
         (('options = "release"\n', ""), "needs 'options'"),
         (('options = "release"\n', 'options = "release"\ntests = false\n'), "runs its tests"),
-        (('channel = "rpm"', 'channel = "conda"'), "builds \\['deb', 'hpc-module', 'rpm', 'tarball'\\] only"),
+        (('channel = "rpm"', 'channel = "pypi"'), "builds \\['conda', 'deb', 'hpc-module', 'rpm', 'tarball'\\] only"),
         (('channel = "rpm"', 'channel = "hpc-module"'), "builds on 'hpc-atos'"),
         (("eccr.ecmwf.int/public-ci-images/rocky9", "docker.io/rocky9"), "is not from eccr.ecmwf.int/"),
         (("eccr.ecmwf.int/docker-hub-proxy", "docker.io"), "install-test-image"),
@@ -432,6 +441,57 @@ def test_a_tarball_leg_shares_no_kind_with_a_package(tmp_path: Path) -> None:
     rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + include.replace("rocky-9", "rocky-8")))
     with pytest.raises(ReleaseError, match="a tarball leg needs a kind of its own"):
         legs.expand(rm, ["release-rpm"], _event())
+
+
+def _conda(tmp_path: Path, leg: str = CONDA_LEG, tag: str | None = "2.5.0-rc1") -> list[dict[str, Any]]:
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + leg, release_extra='exclude = ["lib/x"]\n'))
+    return [x["_release"] for x in legs.expand(rm, ["release-conda"], _event(tag))["release-conda"]]
+
+
+def test_a_conda_leg_has_the_recipes_version(tmp_path: Path) -> None:
+    [ctx] = _conda(tmp_path)
+    assert (ctx["pkg_version"], ctx["filename"], ctx["exclude"]) == ("2.5.0rc1", "pkg-2.5.0rc1-*", [])
+    assert (ctx["conda_dir"], ctx["variant_configs"], ctx["channels"]) == (".cd/conda", [], ["conda-forge"])
+    assert ctx["job_key"] == "pkg-2.5.0-rc1-conda-linux-64-01234567"
+    assert _conda(tmp_path, tag=None)[0]["pkg_version"] == "2.5.0"
+
+
+def test_a_conda_leg_may_add_ecmwfs_channel(tmp_path: Path) -> None:
+    url = "https://nexus-test.ecmwf.int/repository/conda-ecmwf-public"
+    [ctx] = _conda(tmp_path, CONDA_LEG + f'channels = ["{url}"]\n')
+    assert ctx["channels"] == ["conda-forge", url]
+
+
+def test_a_conda_leg_per_python(tmp_path: Path) -> None:
+    include = CONDA_LEG[CONDA_LEG.index("[[matrix") :]
+    py = [f'python-version = "3.{n}"\nvariant-configs = ["common.yaml", "py3{n}.yaml"]\n' for n in (12, 13)]
+    ctxs = _conda(tmp_path, CONDA_LEG + py[0] + include + py[1])
+    assert [c["leg_id"] for c in ctxs] == ["conda-linux-64-py3.12", "conda-linux-64-py3.13"]
+    assert ctxs[1]["variant_configs"] == ["common.yaml", "py313.yaml"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "match"),
+    [
+        ('platform = "linux-64"', 'platform = "osx-arm64"', "a conda leg builds"),
+        ('channel = "conda"', 'channel = "conda"\nnexus-target = "x"', "a conda leg takes only"),
+        ('channel = "conda"', 'channel = "conda"\njob-script = "./.ci/build.sh.j2"', "a conda leg takes only"),
+        ('channel = "conda"', 'channel = "conda"\nconda-dir = "../x"', "conda-dir"),
+        ('channel = "conda"', 'channel = "conda"\nconda-dir = "/x"', "conda-dir"),
+        ('channel = "conda"', 'channel = "conda"\nvariant-configs = ["a b.yaml"]', "variant-configs"),
+        ('channel = "conda"', 'channel = "conda"\nvariant-configs = ["../a.yaml"]', "variant-configs"),
+        ('channel = "conda"', 'channel = "conda"\npackage-name = "Pkg"', "conda package's name"),
+        ('channel = "conda"', 'channel = "conda"\nchannels = ["https://example.org/c"]', "besides conda-forge only"),
+        ('channel = "conda"', 'channel = "conda"\nchannels = "conda-forge"', "besides conda-forge only"),
+        ('install-test-command = "pkg-version"', "", "needs 'install-test-command'"),
+        ('\ncontainer = "eccr.ecmwf.int/', '\ncontainer = "docker.io/', "is not from"),
+        ('install-test-image = "eccr.ecmwf.int/', 'install-test-image = "docker.io/', "is not from"),
+    ],
+)
+def test_conda_leg_validation(tmp_path: Path, old: str, new: str, match: str) -> None:
+    assert old in CONDA_LEG
+    with pytest.raises(ReleaseError, match=match):
+        _conda(tmp_path, CONDA_LEG.replace(old, new))
 
 
 def test_release_kinds_are_no_jobs_of_the_generated_ci_yml(tmp_path: Path) -> None:

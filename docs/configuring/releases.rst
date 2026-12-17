@@ -10,7 +10,7 @@ Releases (CD v3, experimental)
    Experimental, on the ``feature/cd-v3`` branch only. It publishes **prereleases**: rpms and
    debs to **test Nexus**, and HPC modules into a **dry-run root** (``$SCRATCH/cd-v3-dry-run``;
    under ``/usr/local/apps`` only with allow-production, see below) whose module sync and tag
-   are only printed. A source tarball stays an artifact of the run. conda and PyPI come later. v2 (``ecmwf/reusable-workflows``) stays the production publisher.
+   are only printed. conda packages go to the test Nexus's channel; a source tarball stays an artifact of the run. PyPI comes later. v2 (``ecmwf/reusable-workflows``) stays the production publisher.
 
 A release is built from the commit CI passed on, by the same job-script recipe CI runs, into
 a package that is install-tested in a clean image and then published, at most once, by a job
@@ -21,7 +21,8 @@ The pieces
 
 ``.github/workflows/cd-v3.yml``
    Copied from ``samples/cd/cd.yml``: ``ci-approval`` → ``gate`` → ``build-package`` →
-   ``itest-package``, ``build-tarball`` and ``build-hpc`` → the publish jobs ``publish-nexus`` and ``promote-hpc`` → ``sync-tag-hpc``
+   ``itest-package``, ``build-tarball``, ``build-conda`` → ``itest-conda``, and ``build-hpc`` → the publish jobs
+   ``publish-nexus``, ``publish-conda`` and ``promote-hpc`` → ``sync-tag-hpc``
    (a publish job too) → ``record``.
 ``[release]`` and ``release-ref`` in the manifest
    What the package is called and what the release builds against.
@@ -29,7 +30,8 @@ The pieces
    The release legs: a kind named ``release-…``, ``publishes = false``, no ``triggers``, its
    ``packages`` listing what it builds. The channel is per leg: the sample's
    ``release-packages`` holds the rpm and deb legs, which share its jobs, as they differ only in
-   what the leg's ``_release`` says. A tarball leg has a kind of its own, ``release-tarball``.
+   what the leg's ``_release`` says. Tarball and conda legs have kinds of their own,
+   ``release-tarball`` and ``release-conda``.
 The release overlay
    ``templates/release/``: for a leg the gate gives a ``_release`` context, a recipe that
    extends ``ci-infrastructure/cmake-all-lanes.sh.j2`` gets the release build instead of the
@@ -162,7 +164,7 @@ The dependency rule:
 
 A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefix``,
 ``install-test-command`` and a ``container`` from ``eccr.ecmwf.int/`` (a tarball leg neither
-``install-prefix`` nor ``install-test-command``), and must not set ``tests = false``. Per channel:
+``install-prefix`` nor ``install-test-command``), and must not set ``tests = false``; a conda leg has fields of its own. Per channel:
 
 - ``rpm`` (``execution = "runner"``): ``arch``, ``nexus-target``, an ``install-test-image`` from
   ``eccr.ecmwf.int/``; ``install-prefix`` is absolute (``/usr/local/apps`` only with allow-production).
@@ -193,6 +195,13 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
   version. See `The source tarball`_. ``package-name`` is the name the project gives CPack, where it
   is not ``[release] package-name`` (``ecFlow``). It takes no ``exclude``, ``arch``, ``nexus-target`` or
   ``install-test-*``, and no rpm or deb leg shares its kind.
+- ``conda`` (``execution = "runner"``): the repo's conda recipe. ``platform`` (``linux-64`` or ``linux-aarch64``),
+  ``container`` and ``install-test-image`` (images with conda, from ``eccr.ecmwf.int/``) and
+  ``install-test-command``; optionally ``package-name``, ``conda-dir`` (default ``.cd/conda``),
+  ``channels`` (ECMWF's, ``https://nexus-test.ecmwf.int/repository/conda-ecmwf-public``, after conda-forge),
+  ``variant-configs`` (files in it for ``conda build --variant-config-files``) and ``python-version``,
+  which tells the legs of one platform apart. Nothing else: the recipe has the compilers, options and
+  tests, and the channels the dependencies, not ``release-ref``. See `Conda packages`_.
 - ``hpc-module`` (``execution = "hpc-atos"``): ``site`` (a troika site); ``modules``;
   ``install-prefix`` starts with ``{root}/{package}/{version}`` (then plain components, e.g.
   ``/GNU/8.5``), where ``{root}`` is the gate's ``hpc-root`` (default ``$SCRATCH/cd-v3-dry-run``,
@@ -251,6 +260,37 @@ job fails when:
 
 Nothing publishes the tarball: it is the run's ``release-<job_key>`` artifact, kept 90 days. The
 publish jobs need ``build-tarball``, so a tarball that does not build stops the release.
+
+Conda packages
+--------------
+
+.. code-block:: toml
+
+   [matrix.release-conda]
+   packages = ["eckit-cd-test-release"]
+   publishes = false
+
+   [[matrix.release-conda.include]]
+   channel = "conda"
+   platform = "linux-64"
+   container = "eccr.ecmwf.int/docker-hub-proxy/condaforge/miniforge3:26.9.4-2"
+   runs-on = "arc-runner-very-large"
+   install-test-image = "eccr.ecmwf.int/docker-hub-proxy/condaforge/miniforge3:26.9.4-2"
+   install-test-command = "eckit-version"
+
+``build-conda`` runs conda-build on a clone of the released commit with one tag, the release's: the
+recipes take their version from ``GIT_DESCRIBE_TAG``. The package of ``2.5.0-rc1`` is ``2.5.0rc1``. The
+recipe makes exactly one package. It finds no compiler or ``make`` in the image, so it lists them in its
+requirements.
+
+``itest-conda`` installs that build in a new environment of a clean container, its dependencies from
+the same channels, and runs ``install-test-command`` there.
+
+``publish-conda`` puts it into the channel all ECMWF repos share. One workflow writes the channel's index,
+one run at a time: ``conda-index-lock.yml`` in ecmwf/reusable-workflows, which v2 uses too. The job
+dispatches it, waits for it, and checks that the channel lists the tested bytes. A package the channel has
+already is not sent again; other bytes under its name are refused. The file name is known only once the
+package is built, so the gate does not probe for it: "Re-run all jobs" builds it again.
 
 Versions
 --------
@@ -509,7 +549,7 @@ Credentials and the threat model
 --------------------------------
 
 - Building runs the repo's own code (CMake, tests) and gets no publish credential. Only the
-  publish jobs (those that run ``upload-nexus``, ``hpc-promote`` or ``hpc-sync-tag``) hold one,
+  publish jobs (those that run ``upload-nexus``, ``publish-conda``, ``hpc-promote`` or ``hpc-sync-tag``) hold one,
   and they run no ``run:`` step, check out nothing and build nothing: they move artifacts and
   call ``upload-nexus``. The release gate's job holds the test Nexus credential too, for its
   probe, in the release-gate step's ``env`` only; it is held to the same hardening where it fits:

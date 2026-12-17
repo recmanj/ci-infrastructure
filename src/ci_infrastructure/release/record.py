@@ -106,7 +106,8 @@ def build_record(
                     "leg_id": lid,
                     "state": state,
                     "channel": ctx.get("channel"),
-                    "filename": ctx.get("filename"),
+                    # A conda file name is known only once it is built.
+                    "filename": (itest or receipt or {}).get("filename") or ctx.get("filename"),
                     "build": meta,
                     "itest": itest,
                     "receipt": receipt,

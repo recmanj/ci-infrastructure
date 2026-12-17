@@ -93,6 +93,21 @@ c-flags = "-fno-fast-math"
 cxx-flags = "-fno-fast-math"
 """
 
+#: The [matrix.release-conda] kind with one leg; append it to RPM_LEG.
+CONDA_LEG: Final = """
+[matrix.release-conda]
+packages = ["pkg-release"]
+publishes = false
+
+[[matrix.release-conda.include]]
+channel = "conda"
+platform = "linux-64"
+container = "eccr.ecmwf.int/docker-hub-proxy/condaforge/miniforge3:26.9.4-2"
+runs-on = "arc-runner-very-large"
+install-test-image = "eccr.ecmwf.int/docker-hub-proxy/condaforge/miniforge3:26.9.4-2"
+install-test-command = "pkg-version"
+"""
+
 #: The [matrix.release-hpc] kind with one leg, shaped like eckit-cd-test's; append it to RPM_LEG.
 HPC_LEG: Final = """
 [matrix.release-hpc]

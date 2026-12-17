@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Publish a conda release package (CD v3, experimental)
+description: >
+  Put the leg's conda package, only the bytes its install test passed, into the Nexus conda channel through
+  ecmwf/reusable-workflows' conda-index-lock.yml, which writes the shared index one run at a time, and write
+  receipt-<leg-id>.json. The same bytes already there is a no-op; other bytes fail. Test Nexus only unless
+  allow-production. The credentials come from the step's env, never an input: NEXUS_AUTH (user:token) and
+  LOCK_DISPATCH_TOKEN (dispatches that workflow). See docs/configuring/releases.rst.
+
+inputs:
+  nexus-url:
+    description: 'The conda channel''s repository URL.'
+    required: false
+    default: 'https://nexus-test.ecmwf.int/repository/conda-ecmwf-public'
+  package-dir:
+    description: 'The downloaded artifact of build-conda.'
+    required: true
+  artifact-name:
+    description: 'The name of that artifact in this run.'
+    required: true
+  itest:
+    description: 'The install test receipt, itest-<leg-id>.json.'
+    required: true
+  leg-id:
+    description: 'The leg id (_release.leg_id), naming the receipt.'
+    required: true
+  sha:
+    description: 'The commit released (_release.sha).'
+    required: true
+  job-key:
+    description: 'The leg''s _release.job_key.'
+    required: true
+  receipt-dir:
+    description: 'Where to write receipt-<leg-id>.json.'
+    required: true
+  allow-production:
+    description: '"true" allows a production Nexus host.'
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: ecmwf/ci-infrastructure/actions/_ensure-python-ci-infrastructure@feature/cd-v3
+
+    - shell: bash
+      env:
+        NEXUS_URL: ${{ inputs.nexus-url }}
+        PACKAGE_DIR: ${{ inputs.package-dir }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        ITEST: ${{ inputs.itest }}
+        LEG_ID: ${{ inputs.leg-id }}
+        SHA: ${{ inputs.sha }}
+        JOB_KEY: ${{ inputs.job-key }}
+        RECEIPT_DIR: ${{ inputs.receipt-dir }}
+        ALLOW_PRODUCTION: ${{ inputs.allow-production }}
+      run: |
+        set -euo pipefail
+        if [ -n "${NEXUS_AUTH:-}" ]; then
+          echo "::add-mask::$NEXUS_AUTH"
+          echo "::add-mask::${NEXUS_AUTH#*:}"
+        fi
+        args=(--nexus-url "$NEXUS_URL" --package-dir "$PACKAGE_DIR" --artifact-name "$ARTIFACT_NAME" --itest "$ITEST"
+              --leg-id "$LEG_ID" --sha "$SHA" --job-key "$JOB_KEY" --receipt-dir "$RECEIPT_DIR")
+        if [ "$ALLOW_PRODUCTION" = "true" ]; then args+=(--allow-production); fi
+        "$CI_INFRASTRUCTURE_PYTHON" -I -u -m ci_infrastructure.release publish-conda "${args[@]}"
