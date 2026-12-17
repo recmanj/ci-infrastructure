@@ -1,0 +1,292 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Install-test a release package (CD v3, experimental)
+description: >
+  In a clean image of the target distribution (the leg's install-test-image, as the job's
+  container): verify SHA256SUMS, write the leg's install-test-apt-sources if it has any, install the
+  leg's install-test-packages (e.g. epel-release) and
+  then the rpm with dnf or the deb with apt-get, run the leg's smoke command, and check the installed tree: every file
+  under the prefix, RUNPATHs $ORIGIN-relative or under the prefix, every ELF loading without
+  LD_LIBRARY_PATH, no build-machine path in CMake, pkg-config or share/ files. Writes itest-<leg-id>.json with the
+  sha256 it tested, and the commit (sha) and job_key of the build-meta.json beside the package;
+  upload-nexus publishes only those bytes, of that commit and job. Bash only, no secrets.
+  See cd/docs/releases.rst.
+
+inputs:
+  package-dir:
+    description: 'Directory holding the package and SHA256SUMS (the build''s artifact).'
+    required: true
+  filename:
+    description: 'The package file name (_release.filename).'
+    required: true
+  prefix:
+    description: 'The install prefix (_release.prefix).'
+    required: true
+  smoke-command:
+    description: 'The leg''s install-test-command, run with bash -euo pipefail after the install, as on HPC.'
+    required: true
+  leg-id:
+    description: 'The leg id (_release.leg_id), naming the receipt.'
+    required: true
+  install-test-packages:
+    description: >-
+      Distribution packages installed first (_release.install_test_packages, space-separated),
+      e.g. epel-release where the package's dependencies come from EPEL. Names only.
+    required: false
+    default: ''
+  install-test-repos:
+    description: >-
+      Repositories the image knows but leaves off (_release.install_test_repos, space-separated),
+      switched on for the package's own install, e.g. powertools on Rocky 8. An rpm only.
+    required: false
+    default: ''
+  install-test-apt-sources:
+    description: >-
+      apt sources that replace the image's own (_release.install_test_apt_sources, comma-separated),
+      for a release Debian has moved to its archive. A deb only.
+    required: false
+    default: ''
+  image:
+    description: 'The install-test image, as written in the manifest, for the receipt.'
+    required: false
+    default: ''
+  output-dir:
+    description: 'Where to write itest-<leg-id>.json.'
+    required: true
+
+outputs:
+  receipt:
+    description: 'Path of itest-<leg-id>.json.'
+    value: ${{ steps.test.outputs.receipt }}
+
+runs:
+  using: composite
+  steps:
+    - id: test
+      shell: bash
+      env:
+        PACKAGE_DIR: ${{ inputs.package-dir }}
+        FILENAME: ${{ inputs.filename }}
+        PREFIX: ${{ inputs.prefix }}
+        SMOKE_COMMAND: ${{ inputs.smoke-command }}
+        INSTALL_TEST_PACKAGES: ${{ inputs.install-test-packages }}
+        INSTALL_TEST_REPOS: ${{ inputs.install-test-repos }}
+        INSTALL_TEST_APT_SOURCES: ${{ inputs.install-test-apt-sources }}
+        LEG_ID: ${{ inputs.leg-id }}
+        IMAGE: ${{ inputs.image }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+      run: |
+        set -euo pipefail
+        # One implementation of the checks, shipped in the package data; see templates/_checks.sh.j2.
+        checks=""
+        for root in "${GITHUB_ACTION_PATH:-}/../.." \
+                    "${RUNNER_WORKSPACE:+$(dirname "$RUNNER_WORKSPACE")/_actions/${GITHUB_ACTION_PATH#*/_actions/}/../..}"; do
+          if [ -n "$root" ] && [ -f "$root/src/cd_infrastructure/templates/_checks.sh.j2" ]; then
+            checks="$root/src/cd_infrastructure/templates/_checks.sh.j2"
+            break
+          fi
+        done
+        if [ -z "$checks" ]; then
+          echo "::error::install-test-package: cannot find the checkout of this action" >&2
+          exit 1
+        fi
+        # shellcheck source=/dev/null
+        . "$checks"
+
+        case "$FILENAME" in
+          */*|"") echo "::error::not a plain file name: $FILENAME" >&2; exit 1 ;;
+          *.rpm) format=rpm ;;
+          *.deb) format=deb ;;
+          *) echo "::error::install-test-package installs rpms and debs only: $FILENAME" >&2; exit 1 ;;
+        esac
+        # `read` takes one line: a second would be dropped unchecked, and so not installed.
+        case "$INSTALL_TEST_PACKAGES$INSTALL_TEST_REPOS$INSTALL_TEST_APT_SOURCES" in
+          *$'\n'*)
+            echo "::error::install-test-packages, install-test-repos and install-test-apt-sources are one line each" >&2
+            exit 1
+            ;;
+        esac
+        # As release/legs.py checks them: a package name, never an option, a file, or apt's name+ / name-.
+        read -r -a preinstall <<<"$INSTALL_TEST_PACKAGES"
+        for name in "${preinstall[@]}"; do
+          if ! [[ $name =~ ^[A-Za-z0-9]([A-Za-z0-9.+_-]*[A-Za-z0-9])?$ ]] || [[ $name == *.rpm || $name == *.deb ]]; then
+            echo "::error::install-test-packages: $name is not a distribution package name" >&2
+            exit 1
+          fi
+        done
+        read -r -a repos <<<"$INSTALL_TEST_REPOS"
+        enable_repos=()
+        for name in "${repos[@]}"; do
+          if [ "$format" != rpm ] || ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::install-test-repos: not a repository id an rpm install test takes: $name" >&2
+            exit 1
+          fi
+          enable_repos+=("--enablerepo=$name")
+        done
+        # As release/legs.py checks them: signed binary sources on Debian's own hosts.
+        apt_sources=()
+        if [ -n "$INSTALL_TEST_APT_SOURCES" ]; then
+          IFS=, read -r -a apt_sources <<<"$INSTALL_TEST_APT_SOURCES"
+          # `read` drops an empty last entry: what was split is what was given.
+          if [ "$(IFS=,; printf '%s' "${apt_sources[*]}")" != "$INSTALL_TEST_APT_SOURCES" ]; then
+            echo "::error::install-test-apt-sources has an empty entry" >&2
+            exit 1
+          fi
+        fi
+        apt_source_re='^deb( \[check-valid-until=no\])? https?://(deb|snapshot|archive|security)\.debian\.org(/[A-Za-z0-9][A-Za-z0-9._-]*)+ [a-z][a-z0-9-]*(/updates)?( [a-z][a-z-]*)+$'
+        for line in "${apt_sources[@]}"; do
+          if [ "$format" != deb ] || ! [[ $line =~ $apt_source_re ]]; then
+            echo "::error::install-test-apt-sources: not an apt source a deb install test takes: $line" >&2
+            exit 1
+          fi
+        done
+        out_dir="$(mkdir -p "$OUTPUT_DIR" && cd "$OUTPUT_DIR" && pwd)"
+        cd "$PACKAGE_DIR"
+        sha256sum -c SHA256SUMS
+        digest="$(sha256sum "$FILENAME" | cut -d' ' -f1)"
+        # The build's identity, from its build-meta.json (json.dumps(indent=2) under "release"):
+        # the receipt carries it, and upload-nexus and release-record check it against _release.
+        meta_field() {
+          local values
+          values="$(sed -n "s/^  \"$1\": \"\($2\)\",\{0,1\}\$/\1/p" build-meta.json 2>/dev/null || true)"
+          if [ -z "$values" ] || [ "$(printf '%s\n' "$values" | wc -l)" -ne 1 ]; then
+            echo "::error::build-meta.json beside $FILENAME has no single valid \"$1\"" >&2
+            return 1
+          fi
+          printf '%s' "$values"
+        }
+        build_sha="$(meta_field sha '[0-9a-f]\{40\}')"
+        build_job_key="$(meta_field job_key '[A-Za-z0-9._-]\{1,\}')"
+        if ! awk -v f="$FILENAME" -v d="$digest" '$1 == d && ($2 == f || $2 == "*" f) { ok = 1 } END { exit !ok }' SHA256SUMS; then
+          echo "::error::$FILENAME is not listed in SHA256SUMS" >&2
+          exit 1
+        fi
+
+        # Nexus files a deb, and dnf and apt install, by the package's own fields: they must be the file name's.
+        if [ "$format" = rpm ]; then
+          package="$(rpm -qp --qf '%{NAME}' "./$FILENAME")"
+          named="$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "./$FILENAME")"
+        else
+          package="$(dpkg-deb -f "./$FILENAME" Package)"
+          version="$(dpkg-deb -f "./$FILENAME" Version)"
+          arch="$(dpkg-deb -f "./$FILENAME" Architecture)"
+          named="${package}_${version}_$arch.deb"
+        fi
+        if [ "$named" != "$FILENAME" ]; then
+          echo "::error::$FILENAME calls itself $named in its own fields" >&2
+          exit 1
+        fi
+        # dnf and apt leave an installed package of this version as it is, and the test would pass on that one.
+        not_installed() {
+          if [ "$format" = rpm ]; then
+            ! rpm -q "$package" >/dev/null 2>&1
+          else
+            # A line per architecture: the package may be installed for more than one.
+            ! { dpkg-query -W -f='${db:Status-Status}\n' "$package" 2>/dev/null || true; } | grep -x installed >/dev/null
+          fi || { echo "::error::$package is installed already: the install test needs an image without it" >&2; return 1; }
+        }
+
+        # OS_RELEASE: for the tests.
+        os_release="${OS_RELEASE:-/etc/os-release}"
+        # The install-test-packages first, in a transaction of their own: one may add a repository
+        # (epel-release) the package's dependencies come from. binutils: readelf, for the RUNPATH check.
+        if [ "$format" = rpm ]; then
+          if [ "${#preinstall[@]}" -gt 0 ]; then
+            dnf -y install "${preinstall[@]}"
+          fi
+          not_installed
+          dnf -y "${enable_repos[@]}" install binutils "./$FILENAME"
+        else
+          export DEBIAN_FRONTEND=noninteractive
+          if [ "${#apt_sources[@]}" -gt 0 ]; then
+            # APT_ETC: for the tests. The image's own sources go, in either format.
+            apt_etc="${APT_ETC:-/etc/apt}"
+            rm -f "$apt_etc"/sources.list.d/*.list "$apt_etc"/sources.list.d/*.sources
+            printf '%s\n' "${apt_sources[@]}" > "$apt_etc/sources.list"
+          fi
+          apt-get update
+          # apt-get reads a name no package has as a regular expression (bash.completion installs
+          # bash-completion and more): only names the sources have, exactly.
+          for name in "${preinstall[@]}"; do
+            if ! apt-cache show "$name" 2>/dev/null | grep -Fx "Package: $name" >/dev/null; then
+              echo "::error::install-test-packages: the image's sources have no package named exactly $name" >&2
+              exit 1
+            fi
+          done
+          if [ "${#preinstall[@]}" -gt 0 ]; then
+            apt-get -y install "${preinstall[@]}"
+            apt-get update
+          fi
+          not_installed
+          apt-get -y install binutils "./$FILENAME"
+        fi
+
+        failed=0
+        # The package's own files, which the checks below keep to: under /usr the tree holds the
+        # distribution's too.
+        files="$(mktemp)"
+        if [ "$format" = rpm ]; then
+          rpm -qlp "./$FILENAME" > "$files"
+        else
+          # The data archive names ./opt/x/ where rpm -qlp says /opt/x. Literal names: tar would
+          # escape a non-ASCII one, and the file would not be found.
+          dpkg-deb --fsys-tarfile "./$FILENAME" | tar --quoting-style=literal -tf - | sed -e 's|^\./|/|' -e 's|/$||' > "$files"
+        fi
+        export CI_RELEASE_FILE_LIST="$files"
+        if [ "$(ci_release_files "$PREFIX" 2>/dev/null | tr -cd '\0' | wc -c)" -eq 0 ]; then
+          echo "::error::$FILENAME installed no file: there is nothing to check" >&2
+          failed=1
+        fi
+        echo "--- files of the package are under $PREFIX"
+        if [ "$format" = rpm ]; then
+          ci_release_check_paths "$PREFIX" rpm < "$files" || failed=1
+        else
+          ci_release_check_paths "$PREFIX" < "$files" || failed=1
+        fi
+        echo "--- RUNPATHs"
+        ci_release_check_runpath "$PREFIX" "$PREFIX" || failed=1
+        echo "--- every ELF loads without LD_LIBRARY_PATH"
+        ci_release_check_ldd "$PREFIX" || failed=1
+        echo "--- no build paths in the installed tree"
+        ci_release_check_leaks "$PREFIX" || failed=1
+        echo "--- smoke command: $SMOKE_COMMAND"
+        env -u LD_LIBRARY_PATH bash -euo pipefail -c "$SMOKE_COMMAND" || failed=1
+        if [ "$failed" -ne 0 ]; then
+          echo "::error::install test of $FILENAME failed; see above" >&2
+          exit 1
+        fi
+
+        receipt="$out_dir/itest-$LEG_ID.json"
+        # shellcheck source=/dev/null
+        os="$(. "$os_release" 2>/dev/null && printf '%s' "${PRETTY_NAME:-}")"
+        apt_sources_json=""
+        for line in "${apt_sources[@]}"; do
+          apt_sources_json+="${apt_sources_json:+, }$(ci_release_json "$line")"
+        done
+        preinstalled=""
+        for name in "${preinstall[@]}"; do
+          preinstalled+="${preinstalled:+, }$(ci_release_json "$name")"
+        done
+        repos_json=""
+        for name in "${repos[@]}"; do
+          repos_json+="${repos_json:+, }$(ci_release_json "$name")"
+        done
+        {
+          printf '{\n  "leg_id": %s,\n' "$(ci_release_json "$LEG_ID")"
+          printf '  "filename": %s,\n' "$(ci_release_json "$FILENAME")"
+          printf '  "sha256": %s,\n' "$(ci_release_json "$digest")"
+          printf '  "sha": %s,\n' "$(ci_release_json "$build_sha")"
+          printf '  "job_key": %s,\n' "$(ci_release_json "$build_job_key")"
+          printf '  "result": "passed",\n'
+          printf '  "image": %s,\n' "$(ci_release_json "$IMAGE")"
+          printf '  "os": %s,\n' "$(ci_release_json "$os")"
+          printf '  "install_test_packages": [%s],\n' "$preinstalled"
+          printf '  "install_test_repos": [%s],\n' "$repos_json"
+          printf '  "install_test_apt_sources": [%s],\n' "$apt_sources_json"
+          printf '  "smoke_command": %s,\n' "$(ci_release_json "$SMOKE_COMMAND")"
+          printf '  "at": %s\n}\n' "$(ci_release_json "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+        } > "$receipt"
+        cat "$receipt"
+        echo "receipt=$receipt" >> "$GITHUB_OUTPUT"

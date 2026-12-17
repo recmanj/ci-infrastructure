@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+from ci_infrastructure._errors import CIError
+from click.testing import CliRunner
+from release_fixtures import HPC_LEG, RPM_LEG, write_release_repo
+
+from cd_infrastructure import legs
+from cd_infrastructure.render import job_title, main, select_leg
+
+
+def _run(*args: str) -> str:
+    result = CliRunner().invoke(main, list(args))
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+# --- --release (CD v3) ---------------------------------------------------------------------------------------
+
+_RELEASE_LEG_TITLE = "release-rpm (rocky-9, g++-11, release)"
+
+
+def test_release_renders_the_leg_as_the_gate_hands_it_over(tmp_path: Path) -> None:
+    manifest = write_release_repo(tmp_path)
+    out = _run(
+        "--manifest",
+        str(manifest),
+        "--leg",
+        _RELEASE_LEG_TITLE,
+        "--release",
+        "prerelease",
+        "--tag",
+        "2.5.0-RC1",
+        "--sha",
+        "f" * 40,
+    )
+    lines = out.splitlines()
+    assert lines[1] == f"# pkg/{_RELEASE_LEG_TITLE} [prerelease 2.5.0-RC1]"
+    assert "# ci-infrastructure: release overlay" in lines
+    assert 'set(CPACK_PACKAGE_VERSION "2.5.0~rc1" CACHE STRING "" FORCE)' in lines
+    assert '  "job_key": "pkg-2.5.0-rc1-rpm-rocky-9-gxx-11-ffffffff",' in lines
+    subprocess.run(["bash", "-n"], input=out, text=True, check=True)
+
+
+def test_release_rehearsal_defaults_to_the_repos_head(tmp_path: Path) -> None:
+    manifest = write_release_repo(tmp_path)
+    out = _run("--manifest", str(manifest), "--leg", _RELEASE_LEG_TITLE, "--release", "rehearsal")
+    assert '  "mode": "rehearsal",' in out.splitlines()
+    assert "pkg-2.5.0-1.x86_64.rpm" in out
+
+
+def test_release_renders_an_hpc_leg_for_its_root(tmp_path: Path) -> None:
+    manifest = write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG)
+    title = "release-hpc (hpc-atos-gnu, g++-8, release)"
+    assert f"pkg/{title}" in _run("--manifest", str(manifest), "--list").splitlines()
+    args = ("--manifest", str(manifest), "--leg", title, "--release", "prerelease", "--tag", "2.5.0-rc1")
+    out = _run(*args, "--sha", "f" * 40)
+    lines = out.splitlines()
+    # The #SBATCH header stays first, so the script is also a SLURM job.
+    assert lines[1].startswith("#SBATCH ")
+    assert 'export CI_INSTALL_ARCHIVE="${CI_INSTALL_ARCHIVE:-$CI_INSTALL_PREFIX.install.tar.zst}"' in lines
+    assert 'release_prefix="$SCRATCH"/cd-v3-dry-run/pkg/2.5.0-rc1/GNU/8.5' in lines
+    subprocess.run(["bash", "-n"], input=out, text=True, check=True)
+    out = _run(*args, "--hpc-root", "/ec/res4/scratch/me/cd")
+    assert "release_prefix=/ec/res4/scratch/me/cd/pkg/2.5.0-rc1/GNU/8.5" in out.splitlines()
+    assert "allow-production" in _fails(*args, "--hpc-root", "/usr/local/apps")
+
+
+def _fails(*args: str) -> str:
+    result = CliRunner().invoke(main, list(args))
+    assert result.exit_code != 0
+    return result.output
+
+
+def test_release_refusals(tmp_path: Path) -> None:
+    m = str(write_release_repo(tmp_path))
+    assert "bump VERSION" in _fails(
+        "--manifest", m, "--leg", _RELEASE_LEG_TITLE, "--release", "prerelease", "--tag", "2.5.1-rc1"
+    )
+    assert "is a release, not a prerelease" in _fails(
+        "--manifest", m, "--leg", _RELEASE_LEG_TITLE, "--release", "prerelease", "--tag", "2.5.0"
+    )
+    assert "needs --tag" in _fails("--manifest", m, "--leg", _RELEASE_LEG_TITLE, "--release", "prerelease")
+    assert "takes no --tag" in _fails(
+        "--manifest", m, "--leg", _RELEASE_LEG_TITLE, "--release", "rehearsal", "--tag", "2.5.0"
+    )
+    assert "no release leg titled" in _fails(
+        "--manifest", m, "--leg", "build (rocky-9, g++-11)", "--release", "rehearsal"
+    )
+    assert "needs --leg and --release" in _fails("--manifest", m, "--leg", "build (rocky-9, g++-11)", "--tag", "2.5.0")
+
+
+def test_release_refuses_a_recipe_owning_a_release_block(tmp_path: Path) -> None:
+    """The CLI's --release goes through the same check as build-on-hpc and run-job-script."""
+    m = write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG)
+    recipe = m.parent / "build.sh.j2"
+    recipe.write_text(recipe.read_text() + "{% block verify %}{% endblock %}\n{% block install %}{% endblock %}\n")
+    for title in (_RELEASE_LEG_TITLE, "release-hpc (hpc-atos-gnu, g++-8, release)"):
+        out = _fails("--manifest", str(m), "--leg", title, "--release", "prerelease", "--tag", "2.5.0-rc1")
+        assert "release-owned block(s) 'install' in " in out and "; 'verify' in " in out
+
+
+def test_release_legs_that_differ_by_package_have_their_own_titles(tmp_path: Path) -> None:
+    ui = RPM_LEG.replace('channel = "rpm"\n', 'channel = "rpm"\npackage-name = "pkg-ui"\n')
+    m = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + ui)).m
+    server, client = (job_title(m, "release-rpm", leg) for leg in m.matrices["release-rpm"].legs)
+    assert client == f"{server.removesuffix(')')}, pkg-ui)"
+    assert "package-name" not in select_leg(m, server)[1]
+    assert select_leg(m, client)[1]["package-name"] == "pkg-ui"
+
+
+def test_a_package_name_is_in_a_title_once(tmp_path: Path) -> None:
+    named = [
+        RPM_LEG.replace('channel = "rpm"\n', f'channel = "rpm"\npackage-name = "{n}"\n') for n in ("pkg-a", "pkg-b")
+    ]
+    for kind_legs, names in ((named, ["pkg-a", "pkg-b"]), ([named[0], RPM_LEG], ["pkg-a", None])):
+        m = legs.load(write_release_repo(tmp_path / str(names[1]), leg="".join(kind_legs))).m
+        for leg, name in zip(m.matrices["release-rpm"].legs, names, strict=True):
+            title = job_title(m, "release-rpm", leg)
+            assert title == "pkg/release-rpm (rocky-9, g++-11, release" + (f", {name})" if name else ")")
+
+
+def test_two_legs_of_one_title_are_not_chosen_between(tmp_path: Path) -> None:
+    twin = RPM_LEG.replace('nexus-target = "rocky-9"', 'nexus-target = "rocky-9"\ntime = "1"')
+    m = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + twin)).m
+    title = job_title(m, "release-rpm", m.matrices["release-rpm"].legs[0])
+    with pytest.raises(CIError, match="2 legs are titled"):
+        select_leg(m, title)

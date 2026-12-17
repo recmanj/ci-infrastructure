@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# What a release needs to know about each troika site (CD v3); a leg's `site` names one.
+#
+#   production-root  The site's shared module tree. A release installs there only with
+#                    allow-production, and an installed module's RUNPATH may name it. A site
+#                    without one takes releases under a cluster variable ($SCRATCH/...) only.
+#   sync-tag         The tool that syncs and tags a promoted module (hpc-sync-tag). Without it
+#                    nothing follows promote.
+#   cluster, sync, tag
+#                    For modulemgr: the cluster the site's nodes are on, checked against the
+#                    connection's hostname, and the clusters a module is synced to and tagged on.
+#                    Ported from reusable-workflows v2 (cd-actions/hpc-sync-tag/config/hpc.yml).
+#                    A site with sync-tag but no cluster (hpc-batch lands on any) takes no release:
+#                    the gate refuses it. Nothing is synced from or to, or tagged on, ag
+#                    (sites.FORBIDDEN_CLUSTERS), whatever this file says.
+#
+# OPEN: confirm the Atos sync and tag targets with the HPC admins before a real sync is enabled.
+# OPEN: lumi has no production-root yet.
+sites:
+  hpc-batch: &atos {production-root: /usr/local/apps, sync-tag: modulemgr}
+  aa-batch: {<<: *atos, cluster: aa, sync: [ab, ac, ad], tag: [aa, ab, ac, ad]}
+  ab-batch: {<<: *atos, cluster: ab, sync: [aa, ac, ad], tag: [aa, ab, ac, ad]}
+  ac-batch: {<<: *atos, cluster: ac, sync: [aa, ab, ad], tag: [aa, ab, ac, ad]}
+  ad-batch: {<<: *atos, cluster: ad, sync: [aa, ab, ac], tag: [aa, ab, ac, ad]}
+  ag-batch: {production-root: /usr/local/apps, cluster: ag}
+  lumi: {}

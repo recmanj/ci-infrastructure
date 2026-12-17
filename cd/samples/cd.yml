@@ -1,0 +1,506 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# CD v3 (experimental): a release workflow for the rpm, deb, conda, tarball and HPC module channels;
+# see cd/docs/releases.rst. Copy it to .github/workflows/cd-v3.yml, replace `my-package` with
+# the repo's [package].name, drop the jobs of a release kind the manifest does not have (and
+# that kind from the gate's kinds and every needs:), and keep its shape: check-cd-workflow (a
+# pre-commit hook, and the release gate) enforces it. The rpm and deb legs share one kind,
+# release-packages, and so build-package, itest-package and publish-nexus. The source tarball has
+# release-tarball and one job: it is not published, and stays an artifact of the run. The conda
+# legs have release-conda, and build-conda, itest-conda and publish-conda.
+#
+# A pull request labelled approved-for-cd rehearses: everything but the publish jobs. So does a
+# push of a cd-rehearsal/<name> branch, with no pull request: it builds the pushed commit, once
+# ci.yml has passed on it (dispatch ci.yml on the branch if it does not run on push there:
+# gh workflow run ci.yml --ref cd-rehearsal/<name>). Rehearsals never publish.
+# A pushed X.Y.Z-rcN tag publishes:
+# - the rpms and debs to test Nexus from publish-nexus, with the org secrets v2 uses:
+#   NEXUS_TEST_REPO_UPLOAD_TOKEN (user:token; in the publish job, and in the release-gate step,
+#   whose probe for what is published needs it: the repositories are private and refuse an
+#   anonymous probe) and per nexus-target the upload repository URL, also probed:
+#   NEXUS_TEST_REPO_URL_ROCKY_9 (yum) and NEXUS_TEST_REPO_URL_DEBIAN_12 (apt);
+# - the conda packages to the test Nexus's conda channel from publish-conda, through v2's
+#   conda-index-lock.yml: NEXUS_TEST_CONDA_UPLOAD_USER and _TOKEN, and GH_REPO_READ_TOKEN, which
+#   dispatches that workflow;
+# - the HPC module, built and install-tested in one SLURM job (build-hpc), into a dry-run root
+#   ($SCRATCH/cd-v3-dry-run, the gate's hpc-root) from promote-hpc, then sync-tag-hpc prints
+#   the module sync/tag commands it would run. The build runs as the CI's HPC user, in the
+#   citester image; promote and sync-tag as the deployer, in its image, which only those two
+#   jobs may pull (secrets.ECCR_PULL_ATOS_DEPLOYER_*). Runner settings: vars.HPC_CI_WORK_DIR,
+#   vars.HPC_CI_REMOTE_WORK_DIR; the locks and kill switch (DISABLED) are under $HOME/.cd-locks
+#   there. Optional repo variables tune the locks: CD_V3_LOCK_TIMEOUT (s), CD_V3_LOCK_STALE_MIN,
+#   CD_V3_SYNC_HOLD_SECONDS (contention tests).
+#
+# While the release actions live on ci-infrastructure's feature/cd-v3 they are used at that
+# ref (check-cd-workflow --allow-ref feature/cd-v3); a commit SHA once they are on main.
+
+name: cd-v3
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+-[rR][cC][0-9]+']
+    branches: ['cd-rehearsal/**']
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-v3-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci-approval:
+    # A push deleting a branch or tag is skipped here (the gate would refuse it anyway).
+    if: (github.event_name != 'pull_request' || github.event.label.name == 'approved-for-cd') && !github.event.deleted
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: ecmwf/ci-infrastructure/actions/require-ci-approval@main
+
+  gate:
+    needs: [ci-approval]
+    runs-on: arc-runner-normal
+    container:
+      image: eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mode: ${{ steps.gate.outputs.mode }}
+      publish: ${{ steps.gate.outputs.publish }}
+      sha: ${{ steps.gate.outputs.sha }}
+      tag: ${{ steps.gate.outputs.tag }}
+      json: ${{ steps.gate.outputs.json }}
+      source-deps: ${{ steps.gate.outputs.source-deps }}
+      provenance: ${{ steps.gate.outputs.provenance }}
+    steps:
+      # The tagged commit, the rehearsal branch's commit, or the pull request's merge commit.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: gate
+        uses: ecmwf/ci-infrastructure/cd/actions/release-gate@feature/cd-v3
+        env:
+          CD_KILL_SWITCH: ${{ vars.CD_KILL_SWITCH }}
+          CD_KILL_SWITCH_REASON: ${{ vars.CD_KILL_SWITCH_REASON }}
+          # Authenticates the Nexus probe; only this step of the gate job may name it, and only a
+          # tag push (a release) gets it: a rehearsal does not probe.
+          NEXUS_AUTH: ${{ startsWith(github.ref, 'refs/tags/') && secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN || '' }}
+        with:
+          kinds: release-packages,release-tarball,release-conda,release-hpc
+          nexus-read-urls: >-
+            {"rocky-9": "${{ secrets.NEXUS_TEST_REPO_URL_ROCKY_9 }}",
+            "debian-12": "${{ secrets.NEXUS_TEST_REPO_URL_DEBIAN_12 }}"}
+          ci-wait-seconds: ${{ vars.ARTIFACT_WAIT_TIMEOUT || '7200' }}
+          allow-ref: feature/cd-v3
+
+  build-package:
+    needs: [ci-approval, gate]
+    if: fromJSON(needs.gate.outputs.json)['release-packages'].include[0] != null
+    name: build-package (${{ matrix._release.leg_id }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix.container }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-packages'] }}
+    # A leg the gate found on Nexus already stays in the matrix with its steps skipped, so the
+    # jobs after it still run and record it.
+    steps:
+      - if: matrix._release.state == 'build'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - id: deps
+        if: matrix._release.state == 'build'
+        uses: ecmwf/ci-infrastructure/cd/actions/release-source-deps@feature/cd-v3
+        with:
+          deps: ${{ needs.gate.outputs.source-deps }}
+      - id: build
+        if: matrix._release.state == 'build'
+        uses: ecmwf/ci-infrastructure/cd/actions/run-release-script@feature/cd-v3
+        with:
+          job-script: ${{ matrix.job-script }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          package: my-package
+          cmake-prefix-path: ${{ steps.deps.outputs.cmake-prefix-path }}
+      - if: matrix._release.state == 'build'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: ${{ steps.build.outputs.install-path }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  itest-package:
+    needs: [ci-approval, gate, build-package]
+    name: itest-package (${{ matrix._release.leg_id }})
+    runs-on: arc-runner-normal
+    # A clean image of the target distribution.
+    container:
+      image: ${{ matrix['install-test-image'] }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-packages'] }}
+    steps:
+      - if: matrix._release.state == 'build'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: package
+      - if: matrix._release.state == 'build'
+        uses: ecmwf/ci-infrastructure/cd/actions/install-test-package@feature/cd-v3
+        with:
+          package-dir: package
+          filename: ${{ matrix._release.filename }}
+          prefix: ${{ matrix._release.prefix }}
+          smoke-command: ${{ matrix['install-test-command'] }}
+          install-test-packages: ${{ join(matrix._release.install_test_packages, ' ') }}
+          install-test-repos: ${{ join(matrix._release.install_test_repos, ' ') }}
+          install-test-apt-sources: ${{ join(matrix._release.install_test_apt_sources, ',') }}
+          leg-id: ${{ matrix._release.leg_id }}
+          image: ${{ matrix['install-test-image'] }}
+          output-dir: itest
+      - if: matrix._release.state == 'build'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: itest-${{ matrix._release.job_key }}
+          path: itest
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # The source tarball (cmake's package_source), then a build and the tests from it, unpacked.
+  build-tarball:
+    needs: [ci-approval, gate]
+    if: fromJSON(needs.gate.outputs.json)['release-tarball'].include[0] != null
+    name: build-tarball (${{ matrix._release.leg_id }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix.container }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-tarball'] }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - id: deps
+        uses: ecmwf/ci-infrastructure/cd/actions/release-source-deps@feature/cd-v3
+        with:
+          deps: ${{ needs.gate.outputs.source-deps }}
+      - id: build
+        uses: ecmwf/ci-infrastructure/cd/actions/run-release-script@feature/cd-v3
+        with:
+          job-script: ${{ matrix.job-script }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          package: my-package
+          cmake-prefix-path: ${{ steps.deps.outputs.cmake-prefix-path }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: ${{ steps.build.outputs.install-path }}
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  # The repo's conda recipe, built by conda-build from conda-forge.
+  build-conda:
+    needs: [ci-approval, gate]
+    if: fromJSON(needs.gate.outputs.json)['release-conda'].include[0] != null
+    name: build-conda (${{ matrix._release.leg_id }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix.container }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-conda'] }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: ecmwf/ci-infrastructure/cd/actions/build-conda@feature/cd-v3
+        with:
+          release: ${{ toJSON(matrix._release) }}
+          platform: ${{ matrix.platform }}
+          output-dir: package
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: package
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  itest-conda:
+    needs: [ci-approval, gate, build-conda]
+    name: itest-conda (${{ matrix._release.leg_id }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix['install-test-image'] }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-conda'] }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: package
+      - uses: ecmwf/ci-infrastructure/cd/actions/install-test-conda@feature/cd-v3
+        with:
+          release: ${{ toJSON(matrix._release) }}
+          package-dir: package
+          smoke-command: ${{ matrix['install-test-command'] }}
+          output-dir: itest
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: itest-${{ matrix._release.job_key }}
+          path: itest
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # The HPC module: built, tested and install-tested (a fresh unpack, modules purged and reloaded,
+  # no LD_LIBRARY_PATH) in one SLURM job. A publishing run first looks at the leg's prefix on the
+  # cluster: a release installed there already is not rebuilt (its artifact holds state.json
+  # only), and promote-hpc records it.
+  build-hpc:
+    needs: [ci-approval, gate]
+    if: fromJSON(needs.gate.outputs.json)['release-hpc'].include[0] != null
+    name: build-hpc (${{ matrix._release.leg_id }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix.container }}
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ATOS_CITESTER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_CITESTER_TOKEN }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-hpc'] }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - id: deps
+        uses: ecmwf/ci-infrastructure/cd/actions/release-source-deps@feature/cd-v3
+        with:
+          deps: ${{ needs.gate.outputs.source-deps }}
+      - id: build
+        uses: ecmwf/ci-infrastructure/cd/actions/build-release-on-hpc@feature/cd-v3
+        with:
+          site: ${{ matrix.site }}
+          job-script: ${{ matrix.job-script }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          cmake-prefix-path: ${{ steps.deps.outputs.cmake-prefix-path }}
+          work-dir: ${{ vars.HPC_CI_WORK_DIR }}
+          remote-work-dir: ${{ vars.HPC_CI_REMOTE_WORK_DIR }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: ${{ steps.build.outputs.archive-dir }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  publish-nexus:
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-conda, itest-conda, build-hpc]
+    if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
+    # A static name: GitHub does not evaluate the name of a matrix job it skips (every
+    # rehearsal) and shows `publish-nexus (${{ matrix._release.leg_id }})` literally; any
+    # expression on `matrix` (format(...) too) is the same. A static name of a matrix job gets
+    # every matrix value appended: long, but right whether it runs or is skipped.
+    name: publish-nexus
+    runs-on: arc-runner-normal
+    container:
+      image: eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ROBOT_NAME }}
+        password: ${{ secrets.ECCR_PULL_ROBOT_TOKEN }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-packages'] }}
+    steps:
+      - if: matrix._release.state == 'build'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: package
+      - if: matrix._release.state == 'build'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: itest-${{ matrix._release.job_key }}
+          path: itest
+      - uses: ecmwf/ci-infrastructure/cd/actions/upload-nexus@feature/cd-v3
+        env:
+          NEXUS_AUTH: ${{ secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN }}
+        with:
+          urls: >-
+            {"rocky-9": "${{ secrets.NEXUS_TEST_REPO_URL_ROCKY_9 }}",
+            "debian-12": "${{ secrets.NEXUS_TEST_REPO_URL_DEBIAN_12 }}"}
+          target: ${{ matrix._release.nexus_target }}
+          filename: ${{ matrix._release.filename }}
+          leg-id: ${{ matrix._release.leg_id }}
+          state: ${{ matrix._release.state }}
+          package-dir: package
+          itest: itest/itest-${{ matrix._release.leg_id }}.json
+          sha: ${{ matrix._release.sha }}
+          job-key: ${{ matrix._release.job_key }}
+          receipt-dir: receipt
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: receipt-${{ matrix._release.job_key }}
+          path: receipt
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  publish-conda:
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-conda, itest-conda, build-hpc]
+    if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
+    name: publish-conda
+    runs-on: arc-runner-normal
+    container:
+      image: eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ROBOT_NAME }}
+        password: ${{ secrets.ECCR_PULL_ROBOT_TOKEN }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-conda'] }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: package
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: itest-${{ matrix._release.job_key }}
+          path: itest
+      - uses: ecmwf/ci-infrastructure/cd/actions/publish-conda@feature/cd-v3
+        env:
+          NEXUS_AUTH: ${{ secrets.NEXUS_TEST_CONDA_UPLOAD_USER }}:${{ secrets.NEXUS_TEST_CONDA_UPLOAD_TOKEN }}
+          LOCK_DISPATCH_TOKEN: ${{ secrets.GH_REPO_READ_TOKEN }}
+        with:
+          package-dir: package
+          itest: itest/itest-${{ matrix._release.leg_id }}.json
+          leg-id: ${{ matrix._release.leg_id }}
+          sha: ${{ matrix._release.sha }}
+          job-key: ${{ matrix._release.job_key }}
+          receipt-dir: receipt
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: receipt-${{ matrix._release.job_key }}
+          path: receipt
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  # Unpacks the tested archive into the leg's prefix under the dry-run root, once, read-only,
+  # under a per-package lock; the same bytes again are a no-op, other bytes fail.
+  promote-hpc:
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-conda, itest-conda, build-hpc]
+    if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
+    name: promote-hpc
+    runs-on: hpc
+    container:
+      image: eccr.ecmwf.int/private-ci-images-atos-deployer/ubuntu24.04-hpc-runner:latest
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_TOKEN }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-hpc'] }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: release
+      - uses: ecmwf/ci-infrastructure/cd/actions/hpc-promote@feature/cd-v3
+        with:
+          site: ${{ matrix.site }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          archive-dir: release
+          receipt-dir: receipt
+          lock-timeout: ${{ vars.CD_V3_LOCK_TIMEOUT || '1800' }}
+          lock-stale-minutes: ${{ vars.CD_V3_LOCK_STALE_MIN || '120' }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: receipt-${{ matrix._release.job_key }}
+          path: receipt
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  # Dry run: under the one cross-repo modulemgr lock, checks each promoted prefix and prints the
+  # sync/tag commands; runs none of them.
+  sync-tag-hpc:
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-conda, itest-conda, build-hpc, promote-hpc]
+    if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
+    name: sync-tag-hpc
+    runs-on: hpc
+    container:
+      image: eccr.ecmwf.int/private-ci-images-atos-deployer/ubuntu24.04-hpc-runner:latest
+      credentials:
+        username: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_NAME }}
+        password: ${{ secrets.ECCR_PULL_ATOS_DEPLOYER_TOKEN }}
+    permissions: {}
+    steps:
+      - uses: ecmwf/ci-infrastructure/cd/actions/hpc-sync-tag@feature/cd-v3
+        with:
+          legs: ${{ needs.gate.outputs.json }}
+          lock-timeout: ${{ vars.CD_V3_LOCK_TIMEOUT || '1800' }}
+          lock-stale-minutes: ${{ vars.CD_V3_LOCK_STALE_MIN || '120' }}
+          hold-seconds: ${{ vars.CD_V3_SYNC_HOLD_SECONDS || '0' }}
+
+  record:
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-conda, itest-conda, build-hpc, publish-nexus, publish-conda, promote-hpc, sync-tag-hpc]
+    if: ${{ always() && needs.gate.result == 'success' }}
+    runs-on: arc-runner-normal
+    container:
+      image: eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest
+    permissions: {}
+    steps:
+      # Every artifact of the run, one directory each (a lone artifact lands directly in the path).
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: artifacts
+      - uses: ecmwf/ci-infrastructure/cd/actions/release-record@feature/cd-v3
+        with:
+          provenance: ${{ needs.gate.outputs.provenance }}
+          legs: ${{ needs.gate.outputs.json }}
+          publish: ${{ needs.gate.outputs.publish }}
+          needs: ${{ toJSON(needs) }}
+          artifacts: artifacts
+          out: record/release-record.json
+      - if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-record
+          path: record
+          if-no-files-found: warn
+          retention-days: 90
+          overwrite: true

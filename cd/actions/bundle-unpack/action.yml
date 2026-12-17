@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Unpack a bundle's sources (CD v3, experimental)
+description: >
+  Check and unpack what bundle-sources packed, outside the workspace, and output the directory for
+  build-release-on-hpc's source-dir. See cd/docs/releases.rst.
+
+inputs:
+  artifact-dir:
+    description: 'Where the artifact bundle-sources was downloaded to.'
+    required: true
+  projects:
+    description: 'The gate''s bundle output: the commits the artifact must hold.'
+    required: true
+
+outputs:
+  source-dir:
+    description: 'The bundle as one CMake project.'
+    value: ${{ steps.unpack.outputs.source-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install cd-infrastructure
+      shell: bash
+      run: |
+        actions="$GITHUB_ACTION_PATH/.."
+        # ARC's Kubernetes mode mounts the work tree elsewhere.
+        [ -d "$actions" ] || actions="$(dirname "$RUNNER_WORKSPACE")/_actions/${GITHUB_ACTION_PATH#*/_actions/}/.."
+        bash "$actions/ensure-python.sh"
+
+    - id: unpack
+      shell: bash
+      env:
+        ARTIFACT_DIR: ${{ inputs.artifact-dir }}
+        PROJECTS: ${{ inputs.projects }}
+      run: |
+        set -euo pipefail
+        dest="$RUNNER_TEMP/bundle-source"
+        rm -rf "$dest"
+        "$CD_INFRASTRUCTURE_PYTHON" -I -u -m cd_infrastructure bundle-unpack \
+          --artifact "$ARTIFACT_DIR" --projects "$PROJECTS" --dest "$dest"

@@ -1,0 +1,107 @@
+{% extends "ci-infrastructure/cmake-runner-release.sh.j2" %}
+{# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+   SPDX-License-Identifier: Apache-2.0
+
+   The source tarball of a release: CPack's source package of the checkout, then configure, build,
+   test and install from the unpacked tarball, with the ecbuild it carries. $CI_INSTALL_PREFIX gets
+   the tarball, SHA256SUMS, build-meta.json and itest-<leg-id>.json.
+
+   From `tarball` on, $CI_SOURCE_DIR is the unpacked tree, for the recipe's blocks too. #}
+{% block release_guard %}
+{{ super() }}
+tarball_work="$build-tarball"
+rm -rf "$build" "$tarball_work"
+{% endblock %}
+
+{% block configure %}
+release_configure() {
+  # shellcheck disable=SC2086
+  cmake --preset {{ options | sh }} -S "$1" -B "$2" $gen_flag \
+    -DCMAKE_BUILD_TYPE={{ build_type | sh }} \
+    -DCMAKE_C_COMPILER="$(command -v {{ c_compiler_binary | sh }})" \
+    -DCMAKE_CXX_COMPILER="$(command -v {{ cxx_compiler_binary | sh }})" \
+{% if fortran_compiler_binary %}
+    -DCMAKE_Fortran_COMPILER="$(command -v {{ fortran_compiler_binary | sh }})" \
+{% endif %}
+{% block cmake_args %}{% endblock %}
+    -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH" \
+    -DCMAKE_INSTALL_PREFIX="$release_prefix"
+}
+release_configure "$CI_SOURCE_DIR" "$tarball_work/configure"
+
+echo "ci-stage: tarball"
+{% block tarball %}
+# CPack packs whatever lies in the checkout, so it must be the released commit and nothing else.
+release_git=(git -c safe.directory="$CI_SOURCE_DIR" -C "$CI_SOURCE_DIR")
+release_head="$("${release_git[@]}" rev-parse HEAD)"
+if [ "$release_head" != {{ release.sha | sh }} ]; then
+  echo "::error::the checkout is of $release_head, not of the released commit" {{ release.sha | sh }} >&2
+  exit 1
+fi
+release_strays="$("${release_git[@]}" status --porcelain --ignored)"
+if [ -n "$release_strays" ]; then
+  echo "::error::the checkout differs from its commit, and the tarball would ship that:" >&2
+  printf '%s\n' "$release_strays" >&2
+  exit 1
+fi
+cpack -G {{ release.cpack_generator | sh }} --config "$tarball_work/configure/CPackSourceConfig.cmake" -B "$tarball_work/cpack"
+if [ ! -f "$tarball_work/cpack/"{{ release.filename | sh }} ]; then
+  echo "::error::cpack made no" {{ release.filename | sh }} "(the name before the version is the leg's package-name):" >&2
+  ls -l "$tarball_work/cpack" >&2
+  exit 1
+fi
+mkdir "$tarball_work/src"
+tar -xzf "$tarball_work/cpack/"{{ release.filename | sh }} -C "$tarball_work/src"
+CI_SOURCE_DIR="$tarball_work/src/"{{ release.filename.removesuffix(".tar.gz") | sh }}
+# The job starts in the checkout: a relative path in a recipe must not find a file the tarball lacks.
+cd "$CI_SOURCE_DIR"
+# The tarball carries its own ecbuild: the one it was made with must not stand in for it.
+release_prefix_path=""
+IFS=';' read -r -a release_prefixes <<< "$CMAKE_PREFIX_PATH"
+for _ci_dir in "${release_prefixes[@]}"; do
+  if [ ! -f "$_ci_dir/cmake/ecbuild-config.cmake" ]; then
+    release_prefix_path="${release_prefix_path:+$release_prefix_path;}$_ci_dir"
+  fi
+done
+CMAKE_PREFIX_PATH="$release_prefix_path"
+{% endblock %}
+
+echo "ci-stage: configure the unpacked tarball"
+release_configure "$CI_SOURCE_DIR" "$build"
+release_ecbuild_dir() { sed -n 's/^ecbuild_DIR:[A-Z]*=//p' "$1/CMakeCache.txt"; }
+release_ecbuild="$(release_ecbuild_dir "$build")"
+# Links followed: one in the tree may lead out of it.
+case "${release_ecbuild:+$(readlink -m "$release_ecbuild")}" in
+  "$(readlink -m "$CI_SOURCE_DIR")"/*) ;;
+  "")
+    if [ -n "$(release_ecbuild_dir "$tarball_work/configure")" ]; then
+      echo "::error::the checkout was configured with ecbuild, the unpacked tarball without: cannot tell which it used" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "::error::the unpacked tarball was configured with the ecbuild in $release_ecbuild, not its own" >&2
+    exit 1
+    ;;
+esac
+{% endblock %}
+
+{% block publish %}
+mv "$tarball_work/cpack/"{{ release.filename | sh }} "$CI_INSTALL_PREFIX/"
+( cd "$CI_INSTALL_PREFIX" && sha256sum {{ release.filename | sh }} > SHA256SUMS )
+{% block build_meta %}
+{{ super() }}
+{% endblock %}
+{
+  printf '{\n  "leg_id": %s,\n' "$(_ci_json {{ release.leg_id | sh }})"
+  printf '  "filename": %s,\n' "$(_ci_json {{ release.filename | sh }})"
+  printf '  "sha256": %s,\n' "$(_ci_json "$(cut -d' ' -f1 "$CI_INSTALL_PREFIX/SHA256SUMS")")"
+  printf '  "sha": %s,\n' "$(_ci_json {{ release.sha | sh }})"
+  printf '  "job_key": %s,\n' "$(_ci_json {{ release.job_key | sh }})"
+  printf '  "result": "passed",\n'
+  printf '  "at": %s\n}\n' "$(_ci_json "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+} > "$CI_INSTALL_PREFIX/"{{ ("itest-" ~ release.leg_id ~ ".json") | sh }}
+echo "Packaged:"
+ls -l "$CI_INSTALL_PREFIX"
+cat "$CI_INSTALL_PREFIX/SHA256SUMS"
+{% endblock %}

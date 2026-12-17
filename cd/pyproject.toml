@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+[project]
+name = "cd-infrastructure"
+version = "0.1.0"
+description = "Releases for the packages that ci-infrastructure tests (CD v3, experimental)"
+requires-python = ">=3.11.2"
+license = "Apache-2.0"
+# One commit of ci-infrastructure: a change there reaches releases only when this moves. The actions
+# install requirements.txt, made from this list: see its first lines.
+dependencies = [
+    "ci-infrastructure[s3,schema] @ git+https://github.com/ecmwf/ci-infrastructure.git@1de07e5eea6dc67533ad86c7f46b799450e03488",
+    "click>=8.1",
+    "PyYAML>=6",
+    "jinja2>=3.1",
+    "pydantic>=2",
+    # ci-infrastructure's hpc extra takes it from the default branch.
+    "troika @ git+https://github.com/ecmwf/troika.git@eafc1366d70c69f494aa06549fe3f7e134830ffb",
+]
+
+[project.scripts]
+cd-infrastructure = "cd_infrastructure.__main__:main"
+cd-infrastructure-hpc = "cd_infrastructure.hpc.__main__:main"
+cd-infrastructure-render = "cd_infrastructure.render:main"
+cd-infrastructure-check-workflow = "cd_infrastructure.check_cd_workflow:main"
+
+[project.optional-dependencies]
+test = ["pytest>=7", "mypy", "types-PyYAML"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"cd_infrastructure" = ["templates/*.j2"]
+"cd_infrastructure.hpc" = ["sites.yml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+module = "troika.*"
+ignore_missing_imports = true

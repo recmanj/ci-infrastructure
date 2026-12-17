@@ -1,0 +1,138 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build a release on HPC
+description: >
+  Build, test and install-test an hpc-module release leg in one SLURM job, through ci-infrastructure's
+  build-on-hpc, and fetch the archive the job wrote. A release whose prefix on the cluster holds it already
+  is not rebuilt.
+
+inputs:
+  site:
+    description: 'Troika site'
+    required: true
+  job-script:
+    description: 'The recipe, relative to the repo root'
+    required: true
+  matrix-leg:
+    description: 'The release leg as JSON, with its _release context'
+    required: true
+  cmake-prefix-path:
+    description: 'Semicolon-separated prefixes of the source deps'
+    required: false
+    default: ''
+  source-dir:
+    description: 'The checkout shipped to the cluster; a bundle''s is its bundle-unpack step''s'
+    required: false
+    default: ${{ github.workspace }}
+  work-dir:
+    description: 'Runner-local scratch. Empty uses $RUNNER_TEMP.'
+    required: false
+    default: ''
+  remote-work-dir:
+    description: 'CI''s work dir on the cluster; a quoted $SCRATCH is expanded there'
+    required: true
+  troika-config:
+    description: 'Path to a troika config. Empty uses the one of ci-infrastructure.'
+    required: false
+    default: ''
+  troika-user:
+    description: 'Remote/scheduler user for troika. Empty lets ssh/troika decide.'
+    required: false
+    default: ''
+  allow-production:
+    description: >
+      "true" allows a prefix under /usr/local/apps; set it only where the release gate ran with it.
+    required: false
+    default: 'false'
+
+outputs:
+  archive-dir:
+    description: 'The directory to upload as release-<job_key>: the archive, SHA256SUMS, build-meta.json, itest-<leg_id>.json, modules.txt, build.log; or state.json alone when already installed'
+    value: ${{ steps.paths.outputs.archive-dir }}
+  archive-sha256:
+    description: 'The archive''s sha256, or that of what is installed already'
+    value: ${{ steps.fetch.outputs.archive-sha256 || steps.prepare.outputs.archive-sha256 }}
+  release-state:
+    description: '"build" or "already-published"'
+    value: ${{ steps.prepare.outputs.release-state }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install cd-infrastructure
+      shell: bash
+      run: |
+        actions="$GITHUB_ACTION_PATH/.."
+        # ARC's Kubernetes mode mounts the work tree elsewhere.
+        [ -d "$actions" ] || actions="$(dirname "$RUNNER_WORKSPACE")/_actions/${GITHUB_ACTION_PATH#*/_actions/}/.."
+        bash "$actions/ensure-python.sh"
+    - id: paths
+      shell: bash
+      env:
+        WORK_DIR: ${{ inputs.work-dir }}
+        JOB_KEY: ${{ fromJSON(inputs.matrix-leg)._release.job_key }}
+      run: |
+        work_dir="${WORK_DIR:-$RUNNER_TEMP}"
+        {
+          echo "archive-dir=$work_dir/release/$JOB_KEY"
+          echo "script-dir=$work_dir/release-script/$JOB_KEY"
+        } >> "$GITHUB_OUTPUT"
+    - id: prepare
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        JOB_SCRIPT: ${{ inputs.job-script }}
+        MATRIX_LEG: ${{ inputs.matrix-leg }}
+        REMOTE_WORK_DIR: ${{ inputs.remote-work-dir }}
+        SCRIPT_DIR: ${{ steps.paths.outputs.script-dir }}
+        ARCHIVE_DIR: ${{ steps.paths.outputs.archive-dir }}
+        TROIKA_CONFIG: ${{ inputs.troika-config }}
+        TROIKA_USER: ${{ inputs.troika-user }}
+        ALLOW_PRODUCTION: ${{ inputs.allow-production }}
+        SOURCE_DEPS: ${{ inputs.cmake-prefix-path }}
+      run: |
+        set -euo pipefail
+        args=(--site "$SITE" --job-script "$GITHUB_WORKSPACE/${JOB_SCRIPT#./}" --matrix-leg "$MATRIX_LEG"
+              --remote-work-dir "$REMOTE_WORK_DIR" --script-dir "$SCRIPT_DIR" --archive-dir "$ARCHIVE_DIR"
+              --cmake-prefix-path "$SOURCE_DEPS")
+        if [ -n "$TROIKA_CONFIG" ]; then args+=(--troika-config "$TROIKA_CONFIG"); fi
+        if [ -n "$TROIKA_USER" ]; then args+=(--troika-user "$TROIKA_USER"); fi
+        if [ "$ALLOW_PRODUCTION" = "true" ]; then args+=(--allow-production); fi
+        "$CD_INFRASTRUCTURE_PYTHON" -I -u -m cd_infrastructure.hpc prepare "${args[@]}"
+    - name: Build, test and install-test on the cluster
+      if: steps.prepare.outputs.release-state == 'build'
+      uses: ecmwf/ci-infrastructure/actions/build-on-hpc@main
+      env:
+        # No compiler cache: a release is built from source alone.
+        SCCACHE_BUCKET: ''
+      with:
+        site: ${{ inputs.site }}
+        job-script: ${{ steps.prepare.outputs.job-script }}
+        artifact-name: ${{ steps.prepare.outputs.artifact-name }}
+        cmake-prefix-path: ${{ inputs.cmake-prefix-path }}
+        source-dir: ${{ inputs.source-dir }}
+        work-dir: ${{ inputs.work-dir }}
+        remote-work-dir: ${{ inputs.remote-work-dir }}
+        troika-config: ${{ inputs.troika-config }}
+        troika-user: ${{ inputs.troika-user }}
+        publish: 'false'
+    - id: fetch
+      if: steps.prepare.outputs.release-state == 'build'
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        MATRIX_LEG: ${{ inputs.matrix-leg }}
+        REMOTE_WORK_DIR: ${{ inputs.remote-work-dir }}
+        BUILD_ID: ${{ steps.prepare.outputs.build-id }}
+        ARCHIVE_DIR: ${{ steps.paths.outputs.archive-dir }}
+        TROIKA_CONFIG: ${{ inputs.troika-config }}
+        TROIKA_USER: ${{ inputs.troika-user }}
+      run: |
+        set -euo pipefail
+        args=(--site "$SITE" --matrix-leg "$MATRIX_LEG" --remote-work-dir "$REMOTE_WORK_DIR"
+              --archive-dir "$ARCHIVE_DIR" --build-id "$BUILD_ID")
+        if [ -n "$TROIKA_CONFIG" ]; then args+=(--troika-config "$TROIKA_CONFIG"); fi
+        if [ -n "$TROIKA_USER" ]; then args+=(--troika-user "$TROIKA_USER"); fi
+        "$CD_INFRASTRUCTURE_PYTHON" -I -u -m cd_infrastructure.hpc fetch "${args[@]}"

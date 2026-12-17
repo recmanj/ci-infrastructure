@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build a conda release package (CD v3, experimental)
+description: >
+  Build the repo's conda recipe with conda-build, from the leg's channels, in a container that has conda. It builds a
+  clone of the released commit that carries one tag, the package's version: the recipes take their version from
+  GIT_DESCRIBE_TAG. Exactly one package must come out, of the release's name and version. Writes it into
+  <output-dir>/<subdir>/, with SHA256SUMS and build-meta.json. Bash only, no secrets.
+  See cd/docs/releases.rst.
+
+inputs:
+  release:
+    description: 'The leg''s _release as JSON (toJSON(matrix._release)).'
+    required: true
+  platform:
+    description: 'The leg''s platform, a conda subdir (linux-64, linux-aarch64).'
+    required: true
+  output-dir:
+    description: 'Where to write the package.'
+    required: true
+  conda-build-version:
+    description: 'The conda-build that builds it, from conda-forge.'
+    required: false
+    default: '26.11.0'
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        NAME: ${{ fromJSON(inputs.release).package_name }}
+        VERSION: ${{ fromJSON(inputs.release).pkg_version }}
+        SHA: ${{ fromJSON(inputs.release).sha }}
+        RECIPE: ${{ fromJSON(inputs.release).conda_dir }}
+        VARIANT_CONFIGS: ${{ join(fromJSON(inputs.release).variant_configs, ' ') }}
+        CHANNELS: ${{ join(fromJSON(inputs.release).channels, ' ') }}
+        BUILD_META: ${{ fromJSON(inputs.release).build_meta }}
+        PLATFORM: ${{ inputs.platform }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        CONDA_BUILD_VERSION: ${{ inputs.conda-build-version }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/build-conda"
+        rm -rf "$work" "$OUTPUT_DIR"
+        mkdir -p "$work" "$OUTPUT_DIR"
+
+        # The checkout may be another user's. In a file: git does not hand `-c` on to the process that reads it.
+        git config --file "$work/gitconfig" safe.directory '*'
+        GIT_CONFIG_GLOBAL="$work/gitconfig" git clone -q --no-tags "$GITHUB_WORKSPACE" "$work/src"
+        if [ "$(git -C "$work/src" rev-parse HEAD)" != "$SHA" ]; then
+          echo "::error::the checkout is not of the released commit $SHA" >&2
+          exit 1
+        fi
+        # The version itself: the recipes strip a `v` before they lower the case, so not the tag as pushed (V2.5.0-RC1).
+        git -C "$work/src" tag "$VERSION"
+
+        conda create -q -y -p "$work/tools" --override-channels -c conda-forge conda "conda-build=$CONDA_BUILD_VERSION"
+        args=(--override-channels --no-anaconda-upload --croot "$work/croot" --output-folder "$work/out")
+        read -r -a channels <<<"$CHANNELS"
+        for channel in "${channels[@]}"; do
+          args+=(-c "$channel")
+        done
+        read -r -a configs <<<"$VARIANT_CONFIGS"
+        for config in "${configs[@]}"; do
+          args+=(--variant-config-files "$work/src/$RECIPE/$config")
+        done
+        # conda's activation scripts read unset variables.
+        set +u
+        # shellcheck source=/dev/null
+        . "$(conda info --base)/etc/profile.d/conda.sh"
+        conda activate "$work/tools"
+        set -u
+        CONDA_SOLVER=libmamba "$work/tools/bin/conda" build "$work/src/$RECIPE" "${args[@]}"
+
+        mapfile -t packages < <(find "$work/out" -type f \( -name '*.conda' -o -name '*.tar.bz2' \))
+        if [ "${#packages[@]}" -ne 1 ]; then
+          echo "::error::the recipe made ${#packages[@]} packages, expected exactly one: ${packages[*]}" >&2
+          exit 1
+        fi
+        filename="$(basename "${packages[0]}")"
+        subdir="$(basename "$(dirname "${packages[0]}")")"
+        case "$subdir" in
+          "$PLATFORM"|noarch) ;;
+          *) echo "::error::$filename is a $subdir package, not $PLATFORM" >&2; exit 1 ;;
+        esac
+        case "$filename" in
+          "$NAME-$VERSION-"*) ;;
+          *) echo "::error::the recipe made $filename, expected $NAME-$VERSION-<build>" >&2; exit 1 ;;
+        esac
+        mkdir -p "$OUTPUT_DIR/$subdir"
+        mv "${packages[0]}" "$OUTPUT_DIR/$subdir/"
+        cd "$OUTPUT_DIR"
+        sha256sum "$subdir/$filename" > SHA256SUMS
+        {
+          printf '{\n"release": %s' "$BUILD_META"
+          printf ',\n"sha256": "%s"' "$(cut -d' ' -f1 SHA256SUMS)"
+          printf ',\n"image": {"name": "%s", "tag": "%s"}' "${CI_IMAGE_NAME:-}" "${CI_IMAGE_TAG:-}"
+          printf ',\n"tools": {"conda-build": "%s"}' "$CONDA_BUILD_VERSION"
+          printf ',\n"run": {"url": "%s", "attempt": "%s"}\n}\n' \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+        } > build-meta.json
+        cat SHA256SUMS

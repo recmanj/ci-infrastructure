@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Fetch a bundle's sources (CD v3, experimental)
+description: >
+  Check out every project of the repo's bundle.yml at the commit the release gate resolved, let
+  ecbundle-create write the CMakeLists.txt over them, and pack the tree as one CMake project. One job
+  does it for every leg of the release. See cd/docs/releases.rst.
+
+inputs:
+  projects:
+    description: 'The gate''s bundle output.'
+    required: true
+
+outputs:
+  path:
+    description: 'The directory to upload as the artifact bundle-sources.'
+    value: ${{ steps.fetch.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install cd-infrastructure
+      shell: bash
+      run: |
+        actions="$GITHUB_ACTION_PATH/.."
+        # ARC's Kubernetes mode mounts the work tree elsewhere.
+        [ -d "$actions" ] || actions="$(dirname "$RUNNER_WORKSPACE")/_actions/${GITHUB_ACTION_PATH#*/_actions/}/.."
+        bash "$actions/ensure-python.sh"
+
+    - id: fetch
+      shell: bash
+      env:
+        PROJECTS: ${{ inputs.projects }}
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/bundle-sources"
+        rm -rf "$out"
+        "$CD_INFRASTRUCTURE_PYTHON" -I -u -m cd_infrastructure bundle-sources \
+          --repo-root "$GITHUB_WORKSPACE" --projects "$PROJECTS" --out "$out"
+        echo "path=$out" >> "$GITHUB_OUTPUT"

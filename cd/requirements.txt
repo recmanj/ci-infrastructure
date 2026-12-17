@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# What the actions install. Made from pyproject.toml, in this directory, with:
+#   uv pip compile --universal --python-version 3.11.2 --no-header --no-annotate pyproject.toml
+# Remake it when a dependency there changes, and to take newer versions (--upgrade).
+annotated-types==0.8.0
+boto3==1.45.2
+botocore==1.45.2
+ci-infrastructure @ git+https://github.com/ecmwf/ci-infrastructure.git@1de07e5eea6dc67533ad86c7f46b799450e03488
+click==8.5.1
+jinja2==3.1.6
+jmespath==1.1.0
+markupsafe==3.0.4
+pydantic==2.14.4
+pydantic-core==2.50.5
+python-dateutil==4.0.0
+pyyaml==6.0.5
+s3transfer==0.19.4
+troika @ git+https://github.com/ecmwf/troika.git@eafc1366d70c69f494aa06549fe3f7e134830ffb
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+urllib3==2.8.1

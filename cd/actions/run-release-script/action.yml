@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 European Centre for Medium-Range Weather Forecasts (ECMWF)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build a release on the runner
+description: >
+  Render a release leg's job script and run it in the job's container against the source in
+  $GITHUB_WORKSPACE. No artifact store and no compiler cache: a release is built from source alone.
+
+inputs:
+  job-script:
+    description: 'The recipe, relative to the repo root'
+    required: true
+  matrix-leg:
+    description: 'The release leg as JSON, with its _release context'
+    required: true
+  package:
+    description: 'Install subdirectory under the install prefix, and build tree name'
+    required: true
+  cmake-prefix-path:
+    description: 'Semicolon-separated prefixes of the source deps'
+    required: false
+    default: ''
+
+outputs:
+  install-path:
+    description: 'Absolute path where the package is installed'
+    value: ${{ steps.paths.outputs.install-path }}
+  build-dir:
+    description: 'Absolute path of the build tree'
+    value: ${{ steps.paths.outputs.build-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install cd-infrastructure
+      shell: bash
+      run: |
+        actions="$GITHUB_ACTION_PATH/.."
+        # ARC's Kubernetes mode mounts the work tree elsewhere.
+        [ -d "$actions" ] || actions="$(dirname "$RUNNER_WORKSPACE")/_actions/${GITHUB_ACTION_PATH#*/_actions/}/.."
+        bash "$actions/ensure-python.sh"
+    # uv and the bases' tools on a host that is not an official image; a no-op in one.
+    - uses: ecmwf/ci-infrastructure/actions/ensure-environment@main
+    - id: prefix
+      uses: ecmwf/ci-infrastructure/actions/install-prefix@main
+    - id: paths
+      shell: bash
+      env:
+        BASE: ${{ steps.prefix.outputs.base }}
+        PACKAGE: ${{ inputs.package }}
+      run: |
+        {
+          echo "install-path=$BASE/$PACKAGE"
+          echo "build-dir=$RUNNER_TEMP/_$PACKAGE-build"
+          echo "script=$RUNNER_TEMP/_$PACKAGE-job.sh"
+        } >> "$GITHUB_OUTPUT"
+    - name: Render the job script
+      shell: bash
+      env:
+        JOB_SCRIPT: ${{ inputs.job-script }}
+        MATRIX_LEG: ${{ inputs.matrix-leg }}
+        SCRIPT: ${{ steps.paths.outputs.script }}
+      run: |
+        set -euo pipefail
+        "$CD_INFRASTRUCTURE_PYTHON" -I -m cd_infrastructure.render \
+          --job-script "$GITHUB_WORKSPACE/${JOB_SCRIPT#./}" --matrix-leg "$MATRIX_LEG" -o "$SCRIPT"
+        cat "$SCRIPT"
+    - name: Run the job script
+      shell: bash
+      env:
+        SCRIPT: ${{ steps.paths.outputs.script }}
+        CI_INSTALL_PREFIX: ${{ steps.paths.outputs.install-path }}
+        CI_INSTALL_ROOT: ${{ steps.prefix.outputs.base }}
+        CI_BUILD_DIR: ${{ steps.paths.outputs.build-dir }}
+        CMAKE_PREFIX_PATH: ${{ inputs.cmake-prefix-path }}
+        # A submodule's ssh URL, over https and anonymously.
+        GIT_CONFIG_COUNT: '1'
+        GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
+        GIT_CONFIG_VALUE_0: ssh://git@github.com/
+      run: |
+        # Whatever the job has: the repository's own code runs here.
+        unset GIT_TOKEN GH_TOKEN GITHUB_TOKEN $(compgen -e AWS_ || true)
+        CI_SOURCE_DIR="$GITHUB_WORKSPACE" bash "$SCRIPT"
