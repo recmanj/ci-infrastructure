@@ -26,6 +26,7 @@ from release_fixtures import (
     HPC_LEG,
     RPM_LEG,
     SAMPLE_WORKFLOW,
+    TARBALL_LEG,
     write_release_repo,
 )
 
@@ -233,12 +234,14 @@ def test_the_samples_package_kind_releases_rpm_and_deb_legs_together(tmp_path: P
     for job in ("build-package", "itest-package", "publish-nexus"):
         assert jobs[job]["strategy"]["matrix"] == "${{ fromJSON(needs.gate.outputs.json)['release-packages'] }}"
     deb = DEB_INCLUDE.format(kind="release-packages").replace('"ubuntu-24.04"', '"debian-12"')
-    manifest = write_release_repo(tmp_path, leg=RPM_LEG + deb + HPC_LEG, release_extra=DEB_RELEASE_EXTRA)
+    manifest = write_release_repo(tmp_path, leg=RPM_LEG + deb + TARBALL_LEG + HPC_LEG, release_extra=DEB_RELEASE_EXTRA)
     manifest.write_text(manifest.read_text().replace("release-rpm", "release-packages"))
     result = _gate(tmp_path, kinds=gate_step["with"]["kinds"].split(","))
     ctxs = [leg["_release"] for leg in result.legs["release-packages"]]
     assert [(c["channel"], c["nexus_target"]) for c in ctxs] == [("rpm", "rocky-9"), ("deb", "debian-12")]
     assert {c["nexus_target"] for c in ctxs} <= targets
+    [tarball] = result.legs["release-tarball"]
+    assert (tarball["_release"]["filename"], tarball["_release"]["state"]) == ("pkg-2.5.0-Source.tar.gz", "build")
 
 
 def test_hpc_legs_install_under_the_hpc_root_and_are_not_probed(tmp_path: Path) -> None:

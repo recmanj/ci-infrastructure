@@ -5,8 +5,8 @@
 """The release record: what the gate decided, and per leg what was built, tested and published.
 
 Reads the gate's provenance and legs and the downloaded artifacts (``release-<job_key>/build-meta.json``,
-``itest-<job_key>/itest-<leg_id>.json``, ``receipt-<job_key>/receipt-<leg_id>.json``; an HPC leg's
-install test ran in its build job, so its ``itest-<leg_id>.json`` is in ``release-<job_key>``); writes
+``itest-<job_key>/itest-<leg_id>.json``, ``receipt-<job_key>/receipt-<leg_id>.json``; an HPC or
+tarball leg's test ran in its build job, so its ``itest-<leg_id>.json`` is in ``release-<job_key>``); writes
 ``release-record.json`` and a step-summary table. download-artifact without a name puts each
 artifact in its own directory, except when the run has exactly one: that one lands directly in
 the download path, so a file is also looked for there (a build-meta.json only counts when it
@@ -15,7 +15,8 @@ the release is partial, and "Re-run failed jobs" completes it.
 
 A leg is not built when the gate found it published (state ``already-published``), or when its
 publish job found it so (receipt action ``already-published``: an HPC leg whose build job saw the
-release installed under its prefix); then its receipt alone is expected.
+release installed under its prefix); then its receipt alone is expected. A tarball leg is not
+published: it is an artifact of the run, and no receipt is expected.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from typing import Any
 import click
 
 from . import ReleaseError
-from .legs import STATE_ALREADY_PUBLISHED
+from .legs import CHANNEL_TARBALL, STATE_ALREADY_PUBLISHED
 
 
 def _load(path: Path) -> dict[str, Any] | None:
@@ -57,7 +58,7 @@ def _build_meta(artifacts: Path, key: str) -> dict[str, Any] | None:
 
 
 def _itest(artifacts: Path, key: str, lid: str) -> dict[str, Any] | None:
-    """``itest-<key>/itest-<lid>.json`` (rpm, deb: its own job), else in ``release-<key>`` (HPC: the build job's)."""
+    """``itest-<key>/itest-<lid>.json`` (rpm, deb: its own job), else in ``release-<key>`` (its build job's)."""
     name = f"itest-{lid}.json"
     found = _find(artifacts, f"itest-{key}", name)
     if found is None and (artifacts / f"release-{key}").is_dir():
@@ -79,7 +80,8 @@ def build_record(
         for leg in (body or {}).get("include") or []:
             ctx = leg.get("_release") or {}
             key, lid, state = ctx.get("job_key"), ctx.get("leg_id"), ctx.get("state")
-            receipt = _find(artifacts, f"receipt-{key}", f"receipt-{lid}.json") if publish else None
+            published = publish and ctx.get("channel") != CHANNEL_TARBALL
+            receipt = _find(artifacts, f"receipt-{key}", f"receipt-{lid}.json") if published else None
             built = state != STATE_ALREADY_PUBLISHED and (receipt or {}).get("action") != STATE_ALREADY_PUBLISHED
             meta = _build_meta(artifacts, str(key)) if built else None
             itest = _itest(artifacts, str(key), str(lid)) if built else None
@@ -92,7 +94,7 @@ def build_record(
                     f"{lid}: the install test is of commit {itest.get('sha')}, job {itest.get('job_key')}; "
                     f"expected {ctx.get('sha')}, {key}"
                 )
-            if publish and receipt is None:
+            if published and receipt is None:
                 missing.append(f"{lid}: not published (no receipt)")
             if receipt is not None and itest is not None and receipt.get("sha256") != itest.get("sha256"):
                 missing.append(
@@ -103,6 +105,7 @@ def build_record(
                     "kind": kind,
                     "leg_id": lid,
                     "state": state,
+                    "channel": ctx.get("channel"),
                     "filename": ctx.get("filename"),
                     "build": meta,
                     "itest": itest,
@@ -139,9 +142,10 @@ def summary(record: Mapping[str, Any]) -> str:
         itest = (row.get("itest") or {}).get("result", "—")
         receipt = row.get("receipt") or {}
         unsynced = f" (not synced or tagged: {row['site']})" if receipt and row.get("sync_tag") is False else ""
+        kept = "no, an artifact of the run" if row.get("channel") == CHANNEL_TARBALL else "—"
         lines.append(
             f"| {row['leg_id']} | {row['state']} | {row['filename']} | `{sha}` | {itest} | "
-            f"{receipt.get('action', '—')} {receipt.get('url', '')}{unsynced} |"
+            f"{receipt.get('action', kept)} {receipt.get('url', '')}{unsynced} |"
         )
     if record.get("missing"):
         lines += ["", "**Partial — re-run failed jobs.** Missing:", *(f"- {m}" for m in record["missing"])]

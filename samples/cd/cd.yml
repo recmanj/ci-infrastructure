@@ -2,12 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# CD v3 (experimental): a release workflow for the rpm, deb and HPC module channels; see
-# docs/configuring/releases.rst. Copy it to .github/workflows/cd-v3.yml, replace `my-package` with
+# CD v3 (experimental): a release workflow for the rpm, deb, tarball and HPC module channels;
+# see docs/configuring/releases.rst. Copy it to .github/workflows/cd-v3.yml, replace `my-package` with
 # the repo's [package].name, drop the jobs of a release kind the manifest does not have (and
 # that kind from the gate's kinds and every needs:), and keep its shape: check-cd-workflow (a
 # pre-commit hook, and the release gate) enforces it. The rpm and deb legs share one kind,
-# release-packages, and so build-package, itest-package and publish-nexus.
+# release-packages, and so build-package, itest-package and publish-nexus. The source tarball has
+# release-tarball and one job: it is not published, and stays an artifact of the run.
 #
 # A pull request labelled approved-for-cd rehearses: everything but the publish jobs. So does a
 # push of a cd-rehearsal/<name> branch, with no pull request: it builds the pushed commit, once
@@ -88,7 +89,7 @@ jobs:
           # tag push (a release) gets it: a rehearsal does not probe.
           NEXUS_AUTH: ${{ startsWith(github.ref, 'refs/tags/') && secrets.NEXUS_TEST_REPO_UPLOAD_TOKEN || '' }}
         with:
-          kinds: release-packages,release-hpc
+          kinds: release-packages,release-tarball,release-hpc
           nexus-read-urls: >-
             {"rocky-9": "${{ secrets.NEXUS_TEST_REPO_URL_ROCKY_9 }}",
             "debian-12": "${{ secrets.NEXUS_TEST_REPO_URL_DEBIAN_12 }}"}
@@ -176,6 +177,43 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The source tarball (cmake's package_source), then a build and the tests from it, unpacked.
+  build-tarball:
+    needs: [ci-approval, gate]
+    if: fromJSON(needs.gate.outputs.json)['release-tarball'].include[0] != null
+    name: build-tarball (${{ matrix._release.leg_id }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix.container }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.json)['release-tarball'] }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - id: deps
+        uses: ecmwf/ci-infrastructure/actions/release-source-deps@feature/cd-v3
+        with:
+          deps: ${{ needs.gate.outputs.source-deps }}
+      - id: build
+        uses: ecmwf/ci-infrastructure/actions/run-job-script@feature/cd-v3
+        with:
+          job-script: ${{ matrix.job-script }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          package: my-package
+          cmake-prefix-path: ${{ steps.deps.outputs.cmake-prefix-path }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-${{ matrix._release.job_key }}
+          path: ${{ steps.build.outputs.install-path }}
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
   # The HPC module: built, tested and install-tested (a fresh unpack, modules purged and reloaded,
   # no LD_LIBRARY_PATH) in one SLURM job. A publishing run first looks at the leg's prefix on the
   # cluster: a release installed there already is not rebuilt (its artifact holds state.json
@@ -226,7 +264,7 @@ jobs:
           overwrite: true
 
   publish-nexus:
-    needs: [ci-approval, gate, build-package, itest-package, build-hpc]
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-hpc]
     if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
     # A static name: GitHub does not evaluate the name of a matrix job it skips (every
     # rehearsal) and shows `publish-nexus (${{ matrix._release.leg_id }})` literally; any
@@ -281,7 +319,7 @@ jobs:
   # Unpacks the tested archive into the leg's prefix under the dry-run root, once, read-only,
   # under a per-package lock; the same bytes again are a no-op, other bytes fail.
   promote-hpc:
-    needs: [ci-approval, gate, build-package, itest-package, build-hpc]
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-hpc]
     if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
     name: promote-hpc
     runs-on: hpc
@@ -318,7 +356,7 @@ jobs:
   # Dry run: under the one cross-repo modulemgr lock, checks each promoted prefix and prints the
   # sync/tag commands; runs none of them.
   sync-tag-hpc:
-    needs: [ci-approval, gate, build-package, itest-package, build-hpc, promote-hpc]
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-hpc, promote-hpc]
     if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && !contains(needs.*.result, 'failure') }}
     name: sync-tag-hpc
     runs-on: hpc
@@ -337,7 +375,7 @@ jobs:
           hold-seconds: ${{ vars.CD_V3_SYNC_HOLD_SECONDS || '0' }}
 
   record:
-    needs: [ci-approval, gate, build-package, itest-package, build-hpc, publish-nexus, promote-hpc, sync-tag-hpc]
+    needs: [ci-approval, gate, build-package, itest-package, build-tarball, build-hpc, publish-nexus, promote-hpc, sync-tag-hpc]
     if: ${{ always() && needs.gate.result == 'success' }}
     runs-on: arc-runner-normal
     container:

@@ -21,7 +21,6 @@ for _ci_var in SCCACHE_BUCKET RUSTC_WRAPPER CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_
 done
 {% endblock %}
 release_prefix={{ release.prefix | sh }}
-release_overrides="$build/ci-release-cpack-overrides.cmake"
 # A re-run on the same runner must not package or upload what an earlier attempt left.
 rm -rf "$CI_INSTALL_PREFIX" "$build/stage" "$build/_cpack"
 mkdir -p "$CI_INSTALL_PREFIX" "$build"
@@ -51,9 +50,12 @@ echo "Using: $(command -v rpmbuild) ($(rpmbuild --version | head -1))"
 echo "Using: $(command -v dpkg-deb) ($(dpkg-deb --version | head -1))"
 {% endif %}
 echo "Release: {{ release.package_name }} {{ release.pkg_version }} ({{ release.mode }}{{ (" " ~ release.tag) if release.tag else "" }}) -> {{ release.filename }}"
+{% if release.cpack_overrides %}
+release_overrides="$build/ci-release-cpack-overrides.cmake"
 cat > "$release_overrides" <<'CI_RELEASE_CPACK_OVERRIDES'
 {{ release.cpack_overrides | trim }}
 CI_RELEASE_CPACK_OVERRIDES
+{% endif %}
 {% if release.exclude_script %}
 # [release] exclude: CPack runs this on its staging tree before it packages (CPACK_PRE_BUILD_SCRIPTS).
 release_exclude="$build/ci-release-exclude.cmake"
@@ -123,7 +125,7 @@ CI_RELEASE_BUILD_META
   printf ',\n"sha256": %s' "$(_ci_json "$(cut -d' ' -f1 "$CI_INSTALL_PREFIX/SHA256SUMS")")"
   printf ',\n"image": {"name": %s, "tag": %s, "created": %s}' \
     "$(_ci_json "${CI_IMAGE_NAME:-}")" "$(_ci_json "${CI_IMAGE_TAG:-}")" "$(_ci_json "${CI_IMAGE_CREATED:-}")"
-{% set packager = "dpkg-deb" if release.cpack_generator == "DEB" else "rpmbuild" %}
+{% set packager = {"DEB": "dpkg-deb", "RPM": "rpmbuild"}.get(release.cpack_generator, "cpack") %}
   printf ',\n"tools": {"c": %s, "cxx": %s, "cmake": %s, "{{ packager }}": %s}' \
     "$(_ci_json "$({{ c_compiler_binary | sh }} --version | head -1)")" \
     "$(_ci_json "$({{ cxx_compiler_binary | sh }} --version | head -1)")" \

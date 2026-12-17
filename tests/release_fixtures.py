@@ -73,6 +73,26 @@ DEB_LEG: Final = '\n[matrix.release-deb]\npackages = ["pkg-release"]\npublishes 
 #: A deb needs a maintainer.
 DEB_RELEASE_EXTRA: Final = 'maintainer = "software@ecmwf.int"\n'
 
+#: The [matrix.release-tarball] kind with one leg; append it to RPM_LEG.
+TARBALL_LEG: Final = """
+[matrix.release-tarball]
+packages = ["pkg-release"]
+publishes = false
+
+[[matrix.release-tarball.include]]
+job-script = "./.ci/build.sh.j2"
+channel = "tarball"
+platform = "rocky-9"
+cxx-compiler = "g++-11"
+c-compiler = "gcc-11"
+container = "eccr.ecmwf.int/public-ci-images/rocky9-gcc11-gfortran11:latest"
+runs-on = "arc-runner-very-large"
+build-type = "Release"
+options = "release"
+c-flags = "-fno-fast-math"
+cxx-flags = "-fno-fast-math"
+"""
+
 #: The [matrix.release-hpc] kind with one leg, shaped like eckit-cd-test's; append it to RPM_LEG.
 HPC_LEG: Final = """
 [matrix.release-hpc]

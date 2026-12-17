@@ -197,3 +197,18 @@ def test_a_leg_whose_site_has_no_sync_tag_step_says_so(tmp_path: Path) -> None:
     leg["_release"]["sync_tag"] = True
     rec, _ = record.build_record(provenance=_PROV, legs_by_kind=by_kind, artifacts=tmp_path, publish=True)
     assert "not synced" not in record.summary(rec)
+
+
+def test_a_tarball_is_kept_by_the_run_and_has_no_receipt(tmp_path: Path) -> None:
+    ctx = {"job_key": KEY, "leg_id": LEG, "state": "build", "channel": "tarball", "filename": "p.tar.gz", "sha": SHA}
+    legs = {"release-tarball": {"include": [{"platform": "rocky-9", "_release": ctx}]}}
+    _write(tmp_path, f"release-{KEY}", "build-meta.json", _META)
+    itest = {"result": "passed", "sha256": DIGEST, "sha": SHA, "job_key": KEY}
+    _write(tmp_path, f"release-{KEY}", f"itest-{LEG}.json", itest)
+    rec, missing = record.build_record(provenance=_PROV, legs_by_kind=legs, artifacts=tmp_path, publish=True)
+    assert missing == []
+    assert "| passed | no, an artifact of the run  |" in record.summary(rec)
+    # Not built, or not tested, it is missing as any leg's is.
+    (tmp_path / f"release-{KEY}" / f"itest-{LEG}.json").unlink()
+    _, missing = record.build_record(provenance=_PROV, legs_by_kind=legs, artifacts=tmp_path, publish=True)
+    assert missing == [f"{LEG}: no passed install test"]

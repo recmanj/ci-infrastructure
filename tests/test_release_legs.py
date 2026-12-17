@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from release_fixtures import DEB_INCLUDE, DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RPM_LEG, write_release_repo
+from release_fixtures import DEB_INCLUDE, DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RPM_LEG, TARBALL_LEG, write_release_repo
 
 from ci_infrastructure import ci_yml
 from ci_infrastructure.hpc.sites import production_roots
@@ -78,7 +78,7 @@ def test_a_release_package_name_that_reads_as_an_option_is_refused(tmp_path: Pat
     [
         (('options = "release"\n', ""), "needs 'options'"),
         (('options = "release"\n', 'options = "release"\ntests = false\n'), "runs its tests"),
-        (('channel = "rpm"', 'channel = "conda"'), "builds \\['deb', 'hpc-module', 'rpm'\\] only"),
+        (('channel = "rpm"', 'channel = "conda"'), "builds \\['deb', 'hpc-module', 'rpm', 'tarball'\\] only"),
         (('channel = "rpm"', 'channel = "hpc-module"'), "builds on 'hpc-atos'"),
         (("eccr.ecmwf.int/public-ci-images/rocky9", "docker.io/rocky9"), "is not from eccr.ecmwf.int/"),
         (("eccr.ecmwf.int/docker-hub-proxy", "docker.io"), "install-test-image"),
@@ -384,6 +384,56 @@ def test_a_release_is_tagged_new_and_a_rehearsal_has_the_project_version(tmp_pat
     assert ctx["job_key"] == "pkg-rehearsal-hpc-hpc-atos-gnu-gxx-8-01234567"
 
 
+def _tarball(tmp_path: Path, leg: str = TARBALL_LEG, tag: str | None = "2.5.0-rc1") -> dict[str, Any]:
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + leg, release_extra='exclude = ["lib/x"]\n'))
+    [out] = legs.expand(rm, ["release-tarball"], _event(tag))["release-tarball"]
+    ctx: dict[str, Any] = out["_release"]
+    return ctx
+
+
+def test_a_tarball_leg_has_the_projects_file_name(tmp_path: Path) -> None:
+    ctx = _tarball(tmp_path)
+    assert (ctx["filename"], ctx["cpack_generator"]) == ("pkg-2.5.0-Source.tar.gz", "TGZ")
+    assert (ctx["nexus_target"], ctx["exclude"]) == ("", [])
+    # The rc is in the artifact's name only.
+    assert ctx["job_key"] == "pkg-2.5.0-rc1-tarball-rocky-9-gxx-11-01234567"
+    named = TARBALL_LEG.replace('channel = "tarball"', 'channel = "tarball"\npackage-name = "Pkg"')
+    assert _tarball(tmp_path, named, tag=None)["filename"] == "Pkg-2.5.0-Source.tar.gz"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'arch = "x86_64"',
+        'nexus-target = "rocky-9"',
+        'install-prefix = "/opt/ecmwf"',
+        'install-test-image = "eccr.ecmwf.int/docker-hub-proxy/rockylinux/rockylinux:9"',
+        'install-test-command = "true"',
+        'install-test-packages = ["epel-release"]',
+        'install-test-repos = ["crb"]',
+        "install-test-apt-sources = []",
+        'exclude = ["lib/x"]',
+    ],
+)
+def test_a_tarball_leg_takes_no_package_field(tmp_path: Path, line: str) -> None:
+    leg = TARBALL_LEG.replace('channel = "tarball"', f'channel = "tarball"\n{line}')
+    with pytest.raises(ReleaseError, match="neither installed nor published"):
+        _tarball(tmp_path, leg)
+
+
+def test_a_repo_has_one_tarball(tmp_path: Path) -> None:
+    include = TARBALL_LEG[TARBALL_LEG.index("[[matrix") :].replace("rocky-9", "rocky-8")
+    with pytest.raises(ReleaseError, match=r"both make pkg-2\.5\.0-Source\.tar\.gz"):
+        _tarball(tmp_path, TARBALL_LEG + include)
+
+
+def test_a_tarball_leg_shares_no_kind_with_a_package(tmp_path: Path) -> None:
+    include = TARBALL_LEG[TARBALL_LEG.index("[[matrix") :].replace("release-tarball", "release-rpm")
+    rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + include.replace("rocky-9", "rocky-8")))
+    with pytest.raises(ReleaseError, match="a tarball leg needs a kind of its own"):
+        legs.expand(rm, ["release-rpm"], _event())
+
+
 def test_release_kinds_are_no_jobs_of_the_generated_ci_yml(tmp_path: Path) -> None:
     rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG))
     assert {"release-rpm", "release-hpc"} <= set(rm.m.matrices)
@@ -477,7 +527,7 @@ def test_hpc_leg_validation(tmp_path: Path, change: tuple[str, str], match: str)
 def test_two_hpc_legs_installing_one_prefix_are_refused(tmp_path: Path) -> None:
     twin = HPC_LEG.split("\n\n", 1)[1].replace('cxx-compiler = "g++-8"', 'cxx-compiler = "g++-9"')
     rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + HPC_LEG + twin))
-    with pytest.raises(ReleaseError, match="both publish the HPC prefix"):
+    with pytest.raises(ReleaseError, match="both make the HPC prefix"):
         legs.expand(rm, ["release-hpc"], _event())
     # Another site has a tree of its own.
     elsewhere = twin.replace('site = "ac-batch"', 'site = "ag-batch"')
@@ -517,7 +567,7 @@ def test_two_legs_publishing_one_file_are_refused(tmp_path: Path) -> None:
     # Different leg ids (compiler), same nexus-target and rpm filename.
     twin = RPM_LEG.replace('cxx-compiler = "g++-11"', 'cxx-compiler = "g++-12"')
     rm = legs.load(write_release_repo(tmp_path, leg=RPM_LEG + twin))
-    with pytest.raises(ReleaseError, match=r"both publish pkg-2\.5\.0~rc1-1\.x86_64\.rpm to nexus-target 'rocky-9'"):
+    with pytest.raises(ReleaseError, match=r"both make pkg-2\.5\.0~rc1-1\.x86_64\.rpm to nexus-target 'rocky-9'"):
         legs.expand(rm, ["release-rpm"], _event())
     # Another nexus-target is another file.
     other = twin.replace('nexus-target = "rocky-9"', 'nexus-target = "rocky-9-other"')

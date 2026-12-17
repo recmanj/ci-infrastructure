@@ -4,8 +4,9 @@
 
 """Release legs: the manifest's `[matrix.release-*]` legs, validated, each with its ``_release`` context.
 
-Three channels: ``rpm`` and ``deb`` (built on a runner, published to Nexus) and ``hpc-module`` (built
-on Atos, installed under ``<hpc root>/<package>/<version>/...``, by default a dry-run root in ``$SCRATCH``).
+Four channels: ``rpm`` and ``deb`` (built on a runner, published to Nexus), ``hpc-module`` (built on
+Atos, installed under ``<hpc root>/<package>/<version>/...``, by default a dry-run root in ``$SCRATCH``)
+and ``tarball`` (the source tarball, built from on a runner, kept as an artifact of the run).
 
 ``_release`` is everything the release overlay templates read as ``release``; it is rendered
 here, once, so the job script needs nothing but bash (and ``ci-infrastructure-render --release``
@@ -42,14 +43,16 @@ STATE_ALREADY_PUBLISHED: Final[State] = "already-published"
 CHANNEL_RPM: Final = "rpm"
 CHANNEL_DEB: Final = "deb"
 CHANNEL_HPC_MODULE: Final = "hpc-module"
+CHANNEL_TARBALL: Final = "tarball"
 #: The channels that build a system package with CPack and publish it to Nexus.
 PACKAGE_GENERATORS: Final[Mapping[str, Generator]] = {CHANNEL_RPM: "RPM", CHANNEL_DEB: "DEB"}
 #: Channels milestone 1 builds; each maps to its CPack generator ("" = none: an install tree).
-CHANNELS: Final[Mapping[str, str]] = {**PACKAGE_GENERATORS, CHANNEL_HPC_MODULE: ""}
+CHANNELS: Final[Mapping[str, str]] = {**PACKAGE_GENERATORS, CHANNEL_TARBALL: "TGZ", CHANNEL_HPC_MODULE: ""}
 #: The lane each channel builds in.
 CHANNEL_EXECUTION: Final[Mapping[str, Execution]] = {
     CHANNEL_RPM: EXECUTION_RUNNER,
     CHANNEL_DEB: EXECUTION_RUNNER,
+    CHANNEL_TARBALL: EXECUTION_RUNNER,
     CHANNEL_HPC_MODULE: EXECUTION_HPC_ATOS,
 }
 #: Per package channel, the other format's names for an arch and what this one calls it.
@@ -74,6 +77,20 @@ _APT_SOURCE_RE: Final = re.compile(
     r"^deb(?: \[check-valid-until=no\])? https?://(?:deb|snapshot|archive|security)\.debian\.org"
     r"(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+ [a-z][a-z0-9-]*(?:/updates)?(?: [a-z][a-z-]*)+$"
 )
+#: What a tarball leg may not set: it installs no package and publishes nothing.
+_NOT_A_TARBALLS: Final = (
+    "arch",
+    "exclude",
+    "install-prefix",
+    "install-test-apt-sources",
+    "install-test-command",
+    "install-test-image",
+    "install-test-packages",
+    "install-test-repos",
+    "nexus-target",
+)
+#: Where a tarball's build is installed, into a staging tree: CMake's own default.
+_TARBALL_PREFIX: Final = "/usr/local"
 #: Debian policy's package name; CPack would lower-case anything else, so the file would not match.
 _PACKAGE_NAME_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _DEB_PACKAGE_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9.+-]+$")
@@ -230,7 +247,6 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
             f"[matrix.{kind}] install-test-image {leg['install-test-image']!r}: an install test never runs "
             "as the deployer"
         )
-    command = _require_str(kind, leg, "install-test-command")
     _require_str(kind, leg, "build-type")
     _require_token(kind, leg, "platform")
     if "package-name" in leg and (
@@ -239,9 +255,16 @@ def validate_leg(kind: str, leg: Mapping[str, Any], *, execution: str, allow_pro
         or not _PACKAGE_NAME_RE.fullmatch(leg["package-name"])
     ):
         raise ReleaseError(
-            f"[matrix.{kind}] package-name {leg['package-name']!r}: an rpm or deb leg may name its package "
+            f"[matrix.{kind}] package-name {leg['package-name']!r}: an rpm, deb or tarball leg may name its package "
             f"({_PACKAGE_NAME_RE.pattern}); an HPC module is named by [release] package-name"
         )
+    if channel == CHANNEL_TARBALL:
+        if given := [key for key in _NOT_A_TARBALLS if key in leg]:
+            raise ReleaseError(
+                f"[matrix.{kind}] {given}: a tarball is tested by a build from it, and neither installed nor published"
+            )
+        return
+    command = _require_str(kind, leg, "install-test-command")
     if channel == CHANNEL_HPC_MODULE:
         for key in ("install-test-packages", "install-test-repos", "install-test-apt-sources"):
             if key in leg:
@@ -413,7 +436,8 @@ def release_context(
     lid = leg_id(kind, leg, compiler_inputs)
     # One repo may ship several packages (a server and a UI): a package leg may name its own.
     name = str(leg.get("package-name", rm.package_name))
-    exclude = _leg_exclude(kind, leg, meta.exclude)
+    # A tarball is sources: what is left out of it is the project's own CPACK_SOURCE_IGNORE_FILES.
+    exclude = () if channel == CHANNEL_TARBALL else _leg_exclude(kind, leg, meta.exclude)
     run_name = version.nightly or (version.tag_suffix if version.tag else "rehearsal")
     ctx: dict[str, Any] = {
         "mode": version.mode,
@@ -471,6 +495,22 @@ def release_context(
             # ecbuild sets CMAKE_INSTALL_RPATH_USE_LINK_PATH, so every library linked from a loaded
             # module (Qt, a shared Boost, Python) lands in the RUNPATH; the site's modules live here.
             "runpath_roots": [site.production_root] if site.production_root else [],
+        }
+    elif channel == CHANNEL_TARBALL:
+        prefix = _TARBALL_PREFIX
+        ctx |= {
+            # The project names the file, as with v2: an rc's has the plain version.
+            "pkg_version": version.base,
+            "pkg_release": "",
+            "prefix": prefix,
+            "filename": f"{name}-{version.base}-Source.tar.gz",
+            "nexus_target": "",
+            "cpack_overrides": "",
+            "exclude_script": "",
+            "runpath_roots": [],
+            "install_test_packages": [],
+            "install_test_repos": [],
+            "install_test_apt_sources": [],
         }
     else:
         prefix = str(leg["install-prefix"])
@@ -572,12 +612,18 @@ def expand(
             if ctx["channel"] == CHANNEL_HPC_MODULE:
                 artifact = (f"hpc:{leg['site']}", ctx["prefix"])
                 where = f"the HPC prefix {ctx['prefix']} on {leg['site']}"
+            elif ctx["channel"] == CHANNEL_TARBALL:
+                artifact = ("tarball", ctx["filename"])
+                where = ctx["filename"]
             else:
                 artifact = (ctx["nexus_target"], ctx["filename"])
                 where = f"{ctx['filename']} to nexus-target {ctx['nexus_target']!r}"
             if (other := artifacts.get(artifact)) is not None:
-                raise ReleaseError(f"[matrix.{kind}] legs {other!r} and {ctx['leg_id']!r} both publish {where}")
+                raise ReleaseError(f"[matrix.{kind}] legs {other!r} and {ctx['leg_id']!r} both make {where}")
             artifacts[artifact] = ctx["leg_id"]
             legs.append({**leg, "_release": ctx})
+        # Their jobs differ: a tarball has no install-test and no publish job.
+        if len({leg["_release"]["channel"] == CHANNEL_TARBALL for leg in legs}) > 1:
+            raise ReleaseError(f"[matrix.{kind}] a tarball leg needs a kind of its own, e.g. [matrix.release-tarball]")
         out[kind] = legs
     return out

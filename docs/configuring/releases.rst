@@ -10,7 +10,7 @@ Releases (CD v3, experimental)
    Experimental, on the ``feature/cd-v3`` branch only. It publishes **prereleases**: rpms and
    debs to **test Nexus**, and HPC modules into a **dry-run root** (``$SCRATCH/cd-v3-dry-run``;
    under ``/usr/local/apps`` only with allow-production, see below) whose module sync and tag
-   are only printed. conda and PyPI come later. v2 (``ecmwf/reusable-workflows``) stays the production publisher.
+   are only printed. A source tarball stays an artifact of the run. conda and PyPI come later. v2 (``ecmwf/reusable-workflows``) stays the production publisher.
 
 A release is built from the commit CI passed on, by the same job-script recipe CI runs, into
 a package that is install-tested in a clean image and then published, at most once, by a job
@@ -21,7 +21,7 @@ The pieces
 
 ``.github/workflows/cd-v3.yml``
    Copied from ``samples/cd/cd.yml``: ``ci-approval`` → ``gate`` → ``build-package`` →
-   ``itest-package`` and ``build-hpc`` → the publish jobs ``publish-nexus`` and ``promote-hpc`` → ``sync-tag-hpc``
+   ``itest-package``, ``build-tarball`` and ``build-hpc`` → the publish jobs ``publish-nexus`` and ``promote-hpc`` → ``sync-tag-hpc``
    (a publish job too) → ``record``.
 ``[release]`` and ``release-ref`` in the manifest
    What the package is called and what the release builds against.
@@ -29,17 +29,18 @@ The pieces
    The release legs: a kind named ``release-…``, ``publishes = false``, no ``triggers``, its
    ``packages`` listing what it builds. The channel is per leg: the sample's
    ``release-packages`` holds the rpm and deb legs, which share its jobs, as they differ only in
-   what the leg's ``_release`` says.
+   what the leg's ``_release`` says. A tarball leg has a kind of its own, ``release-tarball``.
 The release overlay
    ``templates/release/``: for a leg the gate gives a ``_release`` context, a recipe that
    extends ``ci-infrastructure/cmake-all-lanes.sh.j2`` gets the release build instead of the
-   CI one: ``cmake-runner-release.sh.j2`` (an rpm or a deb, on a runner) or
+   CI one: ``cmake-runner-release.sh.j2`` (an rpm or a deb, on a runner),
+   ``cmake-runner-tarball.sh.j2`` (the source tarball, on a runner) or
    ``cmake-atos-release.sh.j2`` (an HPC module, in a SLURM job), each extending the CI template of its lane, which stays
    unchanged. A recipe must extend that template: one that extends ``cmake-runner.sh.j2`` or
    ``cmake-atos.sh.j2`` directly is refused for a release leg, as it would build as CI does.
 
    The overlay owns every block it defines: ``setup``, ``release_guard``, ``preflight``,
-   ``configure``, ``install``, ``release_exclude``, ``publish``, ``build_meta`` and ``verify`` (the
+   ``configure``, ``tarball``, ``install``, ``release_exclude``, ``publish``, ``build_meta`` and ``verify`` (the
    HPC install test). A release render (the build jobs, and ``ci-infrastructure-render
    --release``) refuses a recipe that defines one, even with ``{{ super() }}``, naming the block
    and the template; otherwise a recipe could skip the install, the install test or the packaging
@@ -160,8 +161,8 @@ The dependency rule:
   the CI ``ref`` of the same dep, where the release owner bumps it.
 
 A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefix``,
-``install-test-command`` and a ``container`` from ``eccr.ecmwf.int/``, and must not set
-``tests = false``. Per channel:
+``install-test-command`` and a ``container`` from ``eccr.ecmwf.int/`` (a tarball leg neither
+``install-prefix`` nor ``install-test-command``), and must not set ``tests = false``. Per channel:
 
 - ``rpm`` (``execution = "runner"``): ``arch``, ``nexus-target``, an ``install-test-image`` from
   ``eccr.ecmwf.int/``; ``install-prefix`` is absolute (``/usr/local/apps`` only with allow-production).
@@ -187,6 +188,11 @@ A release leg must set ``channel``, ``options``, ``build-type``, ``install-prefi
   Only ``deb``, ``snapshot``, ``archive`` and ``security.debian.org``, and no option but
   ``check-valid-until=no``: apt still verifies the signatures. rpmbuild's ``/usr/lib/.build-id`` links
   pass the install test's file check in an rpm only.
+- ``tarball`` (``execution = "runner"``): the project's CPack source package
+  (``ecbuild_install_project``), ``<package-name>-X.Y.Z-Source.tar.gz``; an rc's file has the plain
+  version. See `The source tarball`_. ``package-name`` is the name the project gives CPack, where it
+  is not ``[release] package-name`` (``ecFlow``). It takes no ``exclude``, ``arch``, ``nexus-target`` or
+  ``install-test-*``, and no rpm or deb leg shares its kind.
 - ``hpc-module`` (``execution = "hpc-atos"``): ``site`` (a troika site); ``modules``;
   ``install-prefix`` starts with ``{root}/{package}/{version}`` (then plain components, e.g.
   ``/GNU/8.5``), where ``{root}`` is the gate's ``hpc-root`` (default ``$SCRATCH/cd-v3-dry-run``,
@@ -212,6 +218,39 @@ once the project stops installing the file. An exclusion hides a file from the i
 checks too, so it is for files that should not ship, never to silence a leak in one that should.
 An HPC module has no CPack: there the same globs are removed from the installed tree (bash
 globs, also each matching something) before it is archived.
+
+The source tarball
+------------------
+
+.. code-block:: toml
+
+   [matrix.release-tarball]
+   packages = ["eckit-cd-test-release"]
+   publishes = false
+
+   [[matrix.release-tarball.include]]
+   job-script = "./.ci/build.sh.j2"
+   channel = "tarball"
+   platform = "rocky-9"
+   cxx-compiler = "g++-11"
+   c-compiler = "gcc-11"
+   container = "eccr.ecmwf.int/public-ci-images/rocky9-gcc11-gfortran11:latest"
+   runs-on = "arc-runner-very-large"
+   build-type = "Release"
+   options = "release"
+
+``build-tarball`` configures the checkout, packs it with CPack, unpacks the tarball elsewhere, and
+configures, builds, tests and installs (into a staging tree) from there, with the same preset and
+recipe. In the recipe's ``build`` and ``test`` blocks ``$CI_SOURCE_DIR`` is the unpacked tree. The
+job fails when:
+
+- the checkout differs from its commit (a changed, untracked or ignored file): CPack would pack it;
+- CPack names the file otherwise;
+- the build or a test needs a file the tarball lacks;
+- the unpacked tree is configured with another ecbuild than the one ``ecbuild_install_project`` packed.
+
+Nothing publishes the tarball: it is the run's ``release-<job_key>`` artifact, kept 90 days. The
+publish jobs need ``build-tarball``, so a tarball that does not build stops the release.
 
 Versions
 --------
@@ -624,6 +663,8 @@ Locally
 
 renders the build script exactly as the gate hands it to ``run-job-script``: the CPack cache
 and build metadata are rendered into it, so it runs with nothing but bash and the leg's image.
+A tarball leg's script needs ``CI_BUILD_DIR`` and ``CI_INSTALL_PREFIX`` set to directories outside the
+checkout (the default is inside it): it packs the checkout, and refuses one that holds anything else.
 
 .. code-block:: console
 

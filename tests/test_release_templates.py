@@ -18,7 +18,16 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from release_fixtures import DEB_LEG, DEB_RELEASE_EXTRA, HPC_LEG, RECIPE, REPO_ROOT, RPM_LEG, write_release_repo
+from release_fixtures import (
+    DEB_LEG,
+    DEB_RELEASE_EXTRA,
+    HPC_LEG,
+    RECIPE,
+    REPO_ROOT,
+    RPM_LEG,
+    TARBALL_LEG,
+    write_release_repo,
+)
 
 from ci_infrastructure._github_api import Execution
 from ci_infrastructure.hpc import jobscript, orchestrate
@@ -264,6 +273,7 @@ def test_the_release_owned_blocks_are_what_the_overlay_defines() -> None:
         "release_guard",
         "preflight",
         "configure",
+        "tarball",
         "install",
         "release_exclude",
         "publish",
@@ -840,6 +850,132 @@ def test_the_script_refuses_a_package_named_otherwise(tmp_path: Path) -> None:
     result = _run_stubbed(tmp_path, STUB_RPM_NAME="pkg-2.5.0-1.x86_64.rpm")
     assert result.returncode != 0
     assert "expected pkg-2.5.0~rc1-1.x86_64.rpm" in result.stderr.replace("'", "")
+
+
+TARBALL: Final = "pkg-2.5.0-Source.tar.gz"
+
+#: Configures any tree that has a CMakeLists.txt, with the ecbuild its CMAKE_PREFIX_PATH names, else the tree's own,
+#: else $STUB_ECBUILD_DIR; a build fails where the tree it configured lacks $STUB_NEEDS.
+_TARBALL_STUBS: Final = {
+    "cmake": textwrap.dedent(
+        """\
+        case "$1" in
+          --version) echo "cmake version 3.31.0"; exit 0 ;;
+          --build) [ -f "$(cat "$2/source")/${STUB_NEEDS:-CMakeLists.txt}" ]; exit ;;
+          --install) exit 0 ;;
+        esac
+        prefix=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -S) src="$2"; shift ;;
+            -B) build="$2"; shift ;;
+            -DCMAKE_PREFIX_PATH=*) prefix="${1#*=}" ;;
+          esac
+          shift
+        done
+        [ -f "$src/CMakeLists.txt" ] || exit 3
+        mkdir -p "$build"
+        printf '%s' "$src" > "$build/source"
+        echo "configure $src [$prefix]" >> "$STUB_LOG"
+        ecbuild="${STUB_ECBUILD_DIR:-$src/cmake}"
+        case ";$prefix;" in *ecbuild*) ecbuild="$prefix/cmake" ;; esac
+        printf 'CMAKE_GENERATOR:INTERNAL=Unix Makefiles\\necbuild_DIR:PATH=%s\\n' "$ecbuild" > "$build/CMakeCache.txt"
+        """
+    ),
+    "cpack": textwrap.dedent(
+        """\
+        case "$1" in --version) echo "cpack version 3.31.0"; exit 0 ;; esac
+        while [ $# -gt 0 ]; do
+          case "$1" in -B) out="$2" ;; --config) config="$2" ;; esac
+          shift
+        done
+        name="${STUB_NAME:-pkg-2.5.0-Source}"
+        mkdir -p "$out/stage/$name"
+        cp -r "$(cat "$(dirname "$config")/source")/." "$out/stage/$name"
+        rm -rf "$out/stage/$name/.git" "$out/stage/$name/left-out"
+        tar -czf "$out/$name.tar.gz" -C "$out/stage" "$name"
+        """
+    ),
+    "ctest": "exit 0",
+}
+
+
+def _run_tarball(tmp_path: Path, stray: str = "", **env: str) -> subprocess.CompletedProcess[str]:
+    from ci_infrastructure.render_job import wrap
+
+    src, ecbuild, bin_dir = tmp_path / "src", tmp_path / "deps" / "ecbuild", tmp_path / "bin"
+    manifest = write_release_repo(src, leg=RPM_LEG + TARBALL_LEG)
+    (src / "CMakeLists.txt").write_text("")
+    (src / "left-out").write_text("a file CPACK_SOURCE_IGNORE_FILES names")
+    (src / ".gitignore").write_text("*.o\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-C", str(src)]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        subprocess.run([*git, *args], check=True)
+    if stray:
+        (src / stray).write_text("not in the commit")
+    (ecbuild / "cmake").mkdir(parents=True)
+    (ecbuild / "cmake" / "ecbuild-config.cmake").write_text("")
+    bin_dir.mkdir()
+    for name, body in {**_STUBS, **_TARBALL_STUBS}.items():
+        (bin_dir / name).write_text("#!/bin/bash\n" + body)
+        (bin_dir / name).chmod(0o755)
+    event = ReleaseEvent(version=parse_tag("2.5.0-rc1"), sha=SHA, head_sha=SHA)
+    [leg] = legs.expand(legs.load(manifest), ["release-tarball"], event)["release-tarball"]
+    script = tmp_path / "job.sh"
+    script.write_text(wrap(_render(leg), leg=leg, execution="runner"))
+    if shutil.which("shellcheck"):
+        subprocess.run(["shellcheck", str(script)], check=True)
+    run_env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "STUB_LOG": str(tmp_path / "stub.log"),
+        "CI_SOURCE_DIR": str(src),
+        "CI_BUILD_DIR": str(tmp_path / "build"),
+        "CI_INSTALL_PREFIX": str(tmp_path / "out"),
+        "CMAKE_PREFIX_PATH": f"{ecbuild};/opt/dep",
+        **env,
+    }
+    return subprocess.run(["bash", str(script)], cwd=tmp_path, env=run_env, capture_output=True, text=True)
+
+
+def test_the_tarball_script_builds_from_the_unpacked_tarball(tmp_path: Path) -> None:
+    result = _run_tarball(tmp_path)
+    assert result.returncode == 0, result.stderr
+    out, unpacked = tmp_path / "out", tmp_path / "build-tarball" / "src" / "pkg-2.5.0-Source"
+    lid = "tarball-rocky-9-gxx-11"
+    assert sorted(p.name for p in out.iterdir()) == ["SHA256SUMS", "build-meta.json", f"itest-{lid}.json", TARBALL]
+    # First the checkout, with the pinned ecbuild; then the unpacked tree, without it.
+    assert (tmp_path / "stub.log").read_text().splitlines() == [
+        f"configure {tmp_path / 'src'} [{tmp_path / 'deps' / 'ecbuild'};/opt/dep]",
+        f"configure {unpacked} [/opt/dep]",
+    ]
+    digest = (out / "SHA256SUMS").read_text().split()[0]
+    meta = json.loads((out / "build-meta.json").read_text())
+    assert (meta["release"]["filename"], meta["sha256"]) == (TARBALL, digest)
+    assert meta["tools"]["cpack"] == "cpack version 3.31.0"
+    itest = json.loads((out / f"itest-{lid}.json").read_text())
+    assert (itest["result"], itest["sha256"], itest["sha"]) == ("passed", digest, SHA)
+    assert itest["job_key"] == meta["release"]["job_key"]
+
+
+@pytest.mark.parametrize(
+    ("stray", "env", "message"),
+    [
+        ("notes.txt", {}, "?? notes.txt"),
+        ("x.o", {}, "!! x.o"),
+        ("VERSION", {}, " M VERSION"),
+        ("", {"STUB_NAME": "Pkg-2.5.0-Source"}, f"cpack made no {TARBALL}"),
+        ("", {"STUB_ECBUILD_DIR": "/usr/share/ecbuild/cmake"}, "with the ecbuild in /usr/share/ecbuild/cmake"),
+        ("", {"STUB_NEEDS": "left-out"}, ""),
+    ],
+    ids=["untracked", "ignored", "changed", "another-name", "another-ecbuild", "a-file-it-lacks"],
+)
+def test_the_tarball_script_fails_without_a_receipt(
+    tmp_path: Path, stray: str, env: dict[str, str], message: str
+) -> None:
+    result = _run_tarball(tmp_path, stray, **env)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 needs_cmake = pytest.mark.skipif(shutil.which("cmake") is None, reason="needs cmake")
