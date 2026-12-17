@@ -14,7 +14,7 @@ Every step is idempotent, so "Re-run failed jobs" redoes what an interrupted pro
      with another digest, or another release: refused, never overwritten;
    - else: leftovers of an interrupted promote (``<parent>/.<leaf>.incoming.*``) are removed, the
      archive is sent to ``<lock-root>/staging`` and its digest checked there, unpacked into a new
-     ``.incoming`` sibling with ``.release.json`` and ``build.log``, made read-only, and renamed
+     ``.incoming`` sibling with ``.release.json`` and ``build.log``, made read-only for all, and renamed
      onto the prefix (``mv -T -n``: atomic, never over an existing tree), then read back.
 4. A receipt (``receipt-<leg_id>.json``) says what was done.
 
@@ -330,7 +330,9 @@ def _install(
             conn,
             "\n".join(
                 [
-                    f"mkdir -p {q_parent} {shlex.quote(f'{lock_root}/staging')}",
+                    f"mkdir -p {shlex.quote(f'{lock_root}/staging')}",
+                    # The deploy user's umask may shut everyone else out of the directories it creates.
+                    f"(umask a+rx && mkdir -p {q_parent})",
                     f"for d in {pattern}; do",
                     '  [ -e "$d" ] || continue',
                     '  echo "promote: removing what an interrupted promote left: $d"',
@@ -365,7 +367,7 @@ def _install(
         conn,
         "\n".join(
             [
-                f"chmod -R a-w {q_incoming}",
+                f"chmod -R a+rX,a-w {q_incoming}",
                 # Same parent: an atomic rename, which -n and -T keep from ever landing on or in an existing tree.
                 f"mv -T -n {q_incoming} {q_prefix} || true",
                 f'if [ -e {q_incoming} ]; then echo "{prefix} appeared meanwhile; left {incoming}" >&2; exit 1; fi',
@@ -379,6 +381,24 @@ def _install(
         raise CIError(f"{prefix}/{release_tree.RELEASE_JSON} does not read back as this release: {installed}")
     print(f"promoted {ctx.get('filename')} (sha256 {build.sha256}) to {prefix}")
     return receipt(ctx, prefix=prefix, sha256=build.sha256, action="promoted")
+
+
+def _warn_unreachable(conn: Any, prefix: str) -> None:
+    """Directories that were there already keep their modes; one others cannot enter hides the module."""
+    closed = _run(
+        conn,
+        # As written, and with the links on the way resolved.
+        f"p={shlex.quote(prefix)}\n"
+        'for d in "$p" "$(realpath "$p")"; do\n'
+        '  while [ "$d" != / ]; do\n'
+        '    d=$(dirname "$d")\n'
+        '    case "$(stat -L -c %A "$d")" in *[xt]) ;; *) echo "$d" ;; esac\n'
+        "  done\n"
+        "done | sort -u",
+        "Checking who can reach the module",
+    ).split()
+    if closed:
+        print(f"::warning::not everyone can reach {prefix}: {', '.join(closed)} cannot be entered by others")
 
 
 def _place_sidecar(conn: Any, src: Path, *, staged: str, dest: str) -> None:
@@ -495,6 +515,7 @@ def run_promote(
         stale_minutes=stale_minutes,
         poll=poll,
     )
+    _warn_unreachable(conn, prefix)
     receipt_dir.mkdir(parents=True, exist_ok=True)
     path = receipt_dir / f"receipt-{ctx['leg_id']}.json"
     path.write_text(json.dumps(result, indent=2) + "\n")

@@ -151,6 +151,42 @@ def test_promote_installs_the_tested_bytes_read_only(setup: dict[str, Any]) -> N
     )
 
 
+def test_everyone_can_read_a_promoted_tree_whatever_the_umask(setup: dict[str, Any], tmp_path: Path) -> None:
+    build_dir(setup["build"], setup["ctx"])
+    old = os.umask(0o077)
+    try:
+        _promote(setup)
+    finally:
+        os.umask(old)
+    created = [p for p in setup["prefix"].parents if p.is_relative_to(tmp_path / "root")]
+    for p in [*created, setup["prefix"], *setup["prefix"].rglob("*")]:
+        want = 0o555 if p.is_dir() else 0o444
+        assert p.stat().st_mode & want == want, p
+
+
+def test_a_closed_directory_above_the_module_is_named(
+    setup: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    build_dir(setup["build"], setup["ctx"])
+    (tmp_path / "root").mkdir(mode=0o700)
+    _promote(setup)
+    [warning] = [line for line in capsys.readouterr().out.splitlines() if "not everyone can reach" in line]
+    assert str(tmp_path / "root") in warning and "/pkg" not in warning.split(": ", 1)[1]
+
+
+def test_a_closed_directory_behind_a_link_is_named(
+    setup: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    build_dir(setup["build"], setup["ctx"])
+    (tmp_path / "closed" / "open").mkdir(parents=True)
+    (tmp_path / "closed").chmod(0o700)
+    (tmp_path / "root").symlink_to(tmp_path / "closed" / "open")
+    for _ in range(2):  # installed, then found installed
+        _promote(setup)
+        [warning] = [line for line in capsys.readouterr().out.splitlines() if "not everyone can reach" in line]
+        assert str(tmp_path / "closed") in warning
+
+
 def test_a_prefix_the_build_did_not_configure_for_is_warned_about(
     setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -160,7 +196,7 @@ def test_a_prefix_the_build_did_not_configure_for_is_warned_about(
     itest = json.loads(receipt.read_text())
     receipt.write_text(json.dumps({**itest, "prefix": str(setup["prefix"])}))
     _promote(setup)
-    assert "::warning::" not in capsys.readouterr().out
+    assert "the build configured" not in capsys.readouterr().out
     _make_writable(setup["prefix"].parent)
     shutil.rmtree(setup["prefix"])
     receipt.write_text(json.dumps({**itest, "prefix": "/scratch/citester/elsewhere"}))
